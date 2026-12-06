@@ -1,0 +1,140 @@
+"""환경/빌드 자체 점검.
+
+  개발: python -m kiwitrim.selftest [--sample 파일.txt]
+  배포: KiwiTrim.exe --selftest [--sample 파일.txt]
+
+창을 띄우지 않고 Kiwi 로드, 샘플 정리, UI 구성까지 확인한 뒤
+kiwitrim_selftest.json 에 결과를 남긴다.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import sys
+import time
+import traceback
+from pathlib import Path
+
+from .core import lexicon
+
+SAMPLE_NAME = "00_구출대_변환전.txt"
+
+
+def report_path() -> Path:
+    base = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path.cwd()
+    return base / "kiwitrim_selftest.json"
+
+
+def find_sample(explicit: str | None) -> Path | None:
+    if explicit:
+        candidate = Path(explicit)
+        return candidate if candidate.is_file() else None
+    roots = [Path.cwd()]
+    if getattr(sys, "frozen", False):
+        roots.insert(0, Path(sys.executable).parent)
+    for root in roots:
+        candidate = root / SAMPLE_NAME
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def run(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--sample", default=None)
+    args, _unknown = parser.parse_known_args(argv if argv is not None else sys.argv[1:])
+
+    started = time.perf_counter()
+    report: dict[str, object] = {
+        "frozen": bool(getattr(sys, "frozen", False)),
+        "python": sys.version.split()[0],
+    }
+
+    try:
+        from .core.cleaner import CleanOptions
+        from .core.cleaner import process_file as run_file
+        from .core.glue import GlueEngine
+        from .core.runtime import activate, describe_resolution, resolve
+        from .ui.app import DND_AVAILABLE, KiwiTrimApp
+
+        report["dnd_available"] = DND_AVAILABLE
+        report["imports_ok"] = True
+
+        runtime = resolve()
+        if runtime is not None:
+            activate(runtime)
+        report["runtime_source"] = runtime.source.value if runtime else "없음"
+        report["runtime"] = describe_resolution()
+        report["runtime_path"] = str(runtime.path) if runtime and runtime.path else ""
+
+        engine = GlueEngine()
+        report["kiwi_ready"] = engine.warmup()
+        report["kiwi_error"] = engine.warmup_error
+        report["model_dir"] = str(engine.model_dir) if engine.model_dir else ""
+        report["model_note"] = engine.model_note
+        report["glue_sample"] = engine.glue(["남", "자가 다가온 것은"])[0]
+
+        words, source = lexicon.load_available()
+        report["lexicon"] = {
+            "source": source,
+            "words": len(words),
+            "bundled_exists": lexicon.bundled_path().is_file(),
+        }
+
+        from .core.glossary import default_path as glossary_path
+        from .core.glossary import migrate_legacy, program_dir, read_glossary, series_dir
+
+        target = glossary_path()
+        with contextlib.suppress(OSError):
+            migrate_legacy(target)
+        report["glossary"] = {
+            "legacy_path": str(target),
+            "legacy_words": len(read_glossary(target)),
+            "series_dir": str(series_dir()),
+            "program_dir": str(program_dir()),
+            "in_program_dir": target.parent == program_dir(),
+        }
+
+        sample = find_sample(args.sample)
+        if sample is None:
+            report["sample"] = "건너뜀 (샘플 파일 없음)"
+        else:
+            result = run_file(sample, CleanOptions(), engine, write=False, keep_text=True)
+            text = result.result.text if result.result is not None else ""
+            report["sample"] = {
+                "path": str(sample),
+                "status": result.status,
+                "mode_used": result.mode_used,
+                "in_lines": result.stats.in_lines if result.stats else 0,
+                "out_lines": result.stats.out_lines if result.stats else 0,
+                "junctions": result.stats.junctions if result.stats else 0,
+                "남자가": "남자가" in text,
+                "남_자가_없음": "남 자가" not in text,
+            }
+
+        app = KiwiTrimApp()
+        app.withdraw()
+        app.update_idletasks()
+        report["ui_built"] = bool(app.filelist.tree.winfo_exists() and app.options.winfo_exists())
+        report["kiwi_status_label"] = app.kiwi_var.get()
+        with contextlib.suppress(Exception):
+            app.destroy()
+    except Exception:  # noqa: BLE001 - 자체 점검이므로 모든 예외를 보고한다
+        report["error"] = traceback.format_exc()
+    finally:
+        with contextlib.suppress(ImportError, AttributeError, RuntimeError):
+            import pyi_splash  # type: ignore[import-not-found]
+
+            pyi_splash.close()
+
+    report["elapsed_sec"] = round(time.perf_counter() - started, 2)
+    target = report_path()
+    with contextlib.suppress(OSError):
+        target.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    return 0 if "error" not in report else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(run())
