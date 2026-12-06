@@ -22,7 +22,7 @@ gh release create v1.3.0 --title "v1.3.0 — 첫 실행 다운로드" --notes-fi
   kiwitrim\assets\urimalsaem_nouns.txt.gz kiwitrim\assets\urimalsaem_nouns.json
 # 4) slim onefile 빌드(기본) + 자체 점검
 pwsh -File kiwitrim\build.ps1
-dist\KiwiTrim-slim.exe --selftest
+dist\KiwiTrim.exe --selftest
 ```
 
 - 사전을 갱신할 때는 **자산 파일·`DEFAULT_ASSET_SHA256`·`urimalsaem_nouns.json`** 을 함께 갱신한다.
@@ -116,18 +116,18 @@ python tools\capture_screens.py --only gif  # 일부만 (main|preview|gif|runtim
 
 ```powershell
 python tools/make_assets.py
-.\kiwitrim\build.ps1 -Variant full -Clean     # dist\KiwiTrim.exe
-.\kiwitrim\build.ps1 -Variant slim -Clean     # dist\KiwiTrim-slim.exe
+.\kiwitrim\build.ps1 -Clean                  # dist\KiwiTrim.exe (기본 slim)
+.\kiwitrim\build.ps1 -Variant full -Clean     # dist\KiwiTrim-full.exe (오프라인 full)
 ```
 
 배포 전 반드시:
 
 ```powershell
 # 1) 창이 실제로 뜨는지 (스모크)
-Start-Process .\dist\KiwiTrim-slim.exe; Start-Sleep 8; Get-Process KiwiTrim* | Select Id,MainWindowTitle
+Start-Process .\dist\KiwiTrim.exe; Start-Sleep 8; Get-Process KiwiTrim* | Select Id,MainWindowTitle
 # 2) 창 없이 전체 점검
 .\dist\KiwiTrim.exe      --selftest --sample .\00_구출대_변환전.txt
-.\dist\KiwiTrim-slim.exe --selftest --sample .\00_구출대_변환전.txt
+.\dist\KiwiTrim-full.exe --selftest --sample .\00_구출대_변환전.txt
 ```
 
 `dist\kiwitrim_selftest.json`에서 확인할 값:

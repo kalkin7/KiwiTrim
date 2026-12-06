@@ -132,7 +132,7 @@
 ## 7. 빌드 산출물 관계
 
 ```text
-run_kiwitrim.py ─(PyInstaller)─► dist\KiwiTrim.exe       (full, 98.7MB, 번들 엔진)
-                              └► dist\KiwiTrim-slim.exe  (slim, 11.8MB, 외부 엔진)
+run_kiwitrim.py ─(PyInstaller)─► dist\KiwiTrim.exe       (기본 slim, 약 12MB, 첫 실행 다운로드)
+                              └► dist\KiwiTrim-full.exe  (오프라인 full, 약 100MB, 번들 엔진·사전)
 model_source(둘 다 동일): kiwitrim/core, ui, assets + python3.dll
 ```

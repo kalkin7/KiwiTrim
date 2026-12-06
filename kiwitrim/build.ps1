@@ -1,7 +1,7 @@
-# KiwiTrim 빌드 스크립트
+﻿# KiwiTrim 빌드 스크립트
 #
-#   .\kiwitrim\build.ps1                       # slim onefile: 사전·엔진 미포함, 첫 실행에 내려받기 (약 10MB)
-#   .\kiwitrim\build.ps1 -Variant full         # full onefile: Kiwi 모델 포함 오프라인용 (약 100MB)
+#   .\kiwitrim\build.ps1                       # 기본 slim onefile → dist\KiwiTrim.exe (사전·엔진 미포함, 첫 실행에 내려받기, 약 12MB)
+#   .\kiwitrim\build.ps1 -Variant full         # full onefile → dist\KiwiTrim-full.exe (Kiwi 모델·사전 포함 오프라인용, 약 100MB)
 #   .\kiwitrim\build.ps1 -Mode onedir          # 폴더형 (빠른 시작, 확인용)
 #   .\kiwitrim\build.ps1 -Clean                # 빌드 캐시 삭제 후 새로 빌드
 #
@@ -34,7 +34,7 @@ $notice      = Join-Path $assets 'NOTICE_urimalsaem.txt'
 $distDir     = Join-Path $root 'dist'
 $workDir     = Join-Path $root 'build\kiwitrim'
 $specDir     = Join-Path $root 'build'
-$exeName     = if ($Variant -eq 'slim') { 'KiwiTrim-slim' } else { 'KiwiTrim' }
+$exeName     = if ($Variant -eq 'full') { 'KiwiTrim-full' } else { 'KiwiTrim' }
 
 foreach ($path in @($entry, $icon, $splash)) {
     if (-not (Test-Path $path)) {

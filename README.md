@@ -71,8 +71,8 @@ Kiwi 엔진 관리(전역 설치본을 자동 감지한 상태):
 
 | 파일 | 크기 | Kiwi 엔진 | 첫 실행 |
 |---|---|---|---|
-| `dist\KiwiTrim.exe` | 100.4MB | **포함** | 4.5초 (압축 해제) |
-| `dist\KiwiTrim-slim.exe` | **13.4MB** | 최초 실행 시 확보 | 4초 (설치 시 1회 다운로드) |
+| `dist\KiwiTrim.exe` | **약 12MB** | 최초 실행 시 확보 | 4초 (설치 시 1회 다운로드) |
+| `dist\KiwiTrim-full.exe` | 약 100MB | **포함** | 4.5초 (압축 해제) |
 
 1. exe 실행 (첫 실행은 스플래시 표시)
 2. txt 파일을 창에 끌어다 놓기
@@ -85,7 +85,7 @@ slim exe는 Kiwi를 포함하지 않으므로, 실행할 때 아래 순서로 �
 
 | 순위 | 위치 | 설명 |
 |---|---|---|
-| 1 | **번들** | `KiwiTrim.exe`(full)에 포함된 모델 |
+| 1 | **번들** | `KiwiTrim-full.exe`(full)에 포함된 모델 |
 | 2 | **전용 폴더** | exe 옆 `kiwi_runtime\` (휴대용) |
 | 3 | **사용자 폴더** | `%LOCALAPPDATA%\KiwiTrim\kiwi_runtime` |
 | 4 | **전역 설치본** | 이미 설치된 kiwipiepy (site-packages 자동 스캔) |
@@ -308,7 +308,7 @@ dist\KiwiTrim.exe --selftest --sample 소설.txt  # 빌드 결과물
 | 증상 | 원인 / 해결 |
 |---|---|
 | 첫 실행이 3~5초 걸림 | onefile 압축 해제. `build.ps1 -Mode onedir`로 폴더형 빌드하면 즉시 시작 |
-| exe가 100MB | Kiwi 모델(cong.mdl 72MB 등)이 필수 포함. 경량 빌드는 `-Variant slim`(13.4MB) 사용 |
+| exe가 100MB | `-Variant full`(`KiwiTrim-full.exe`)은 Kiwi 모델(cong.mdl 72MB 등)이 포함됨. 기본 slim 빌드(`KiwiTrim.exe`)는 약 12MB |
 | `kiwipiepy를 불러오지 못했습니다` | 엔진이 없음. [Kiwi 엔진]에서 설치하거나 `pip install kiwipiepy` |
 | `Cannot open extract.mdl` | 모델 경로에 한글 포함. 앱이 자동으로 ASCII 사본을 만들지만, 실패하면 `%LOCALAPPDATA%`에 설치 |
 | `DLL load failed while importing _kiwipiepy` | 빌드에 `python3.dll` 누락. `build.ps1`로 다시 빌드 |

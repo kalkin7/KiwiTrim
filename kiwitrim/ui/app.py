@@ -583,7 +583,7 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
             "Kiwi 사용 불가",
             f"{self.engine.warmup_error}\n\n"
             "이 상태로 정리하면 '남 자가'처럼 띄어쓰기가 남을 수 있습니다.\n"
-            "kiwipiepy_model 설치를 확인하거나 배포판(KiwiTrim.exe)을 사용해 주세요.",
+            "kiwipiepy_model 설치를 확인하거나 오프라인 배포판(KiwiTrim-full.exe)을 사용해 주세요.",
             parent=self,
         )
 
