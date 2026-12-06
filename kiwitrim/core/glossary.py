@@ -246,10 +246,15 @@ def _locked(target: Path):
 
 
 def write_glossary(words: dict[str, str], path: Path | None = None) -> None:
-    """용어집을 정렬해 원자적으로 저장한다. 실패하면 `GlossaryError`."""
+    """용어집 전체를 원자적으로 저장한다. 실패하면 `GlossaryError`.
+
+    덮어쓰기 전에 **읽은 시점의 지문과 내용 해시**를 확인한다(다른 편집기·동기화 대비).
+    """
     target = path or default_path()
     with _locked(target):
-        _write_unlocked(words, target)
+        stamp = file_stamp(target)
+        _current, digest = _read_for_update(target)
+        _write_checked(words, target, stamp, digest)
 
 
 def merge_glossary(

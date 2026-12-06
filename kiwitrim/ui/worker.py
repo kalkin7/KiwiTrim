@@ -40,7 +40,6 @@ class CleanWorker(threading.Thread):
         *,
         write: bool = True,
         keep_text: bool = False,
-        allow_existing: bool = False,
         approved: list[str] | None = None,
         protected: list[str] | None = None,
     ) -> None:
@@ -51,7 +50,6 @@ class CleanWorker(threading.Thread):
         self.events = events
         self.write = write
         self.keep_text = keep_text
-        self.allow_existing = allow_existing
         self.approved = list(approved or [])
         self.protected = list(protected or [])
         self.cancel_event = threading.Event()
@@ -91,7 +89,6 @@ class CleanWorker(threading.Thread):
                     self.engine,
                     write=self.write,
                     keep_text=self.keep_text,
-                    allow_existing=self.allow_existing,
                     approved=self.approved,
                     protected=self.protected,
                     progress=lambda fraction, i=index, p=path: self._emit(

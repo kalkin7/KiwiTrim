@@ -154,6 +154,18 @@ class GlueEngine:
             self.glossary_words = len(merged)
             self._refresh_evidence()
 
+    def fork(self) -> GlueEngine:
+        """Kiwi 인스턴스는 공유하고 근거·캐시는 **독립**인 엔진을 만든다(미리보기용).
+
+        미리보기가 공유 엔진의 코퍼스·용어집·사전 캐시를 바꾸면 이후 배치 판정이 오염된다.
+        """
+        clone = GlueEngine(self._mode, cache_size=self._cache_size)
+        with self._lock:
+            clone._kiwi = self._kiwi
+            clone._model_path = self._model_path
+            clone.model_note = self.model_note
+        return clone
+
     def clear_glossary(self) -> None:
         """용어집 근거와 로드 키를 **함께** 비운다.
 

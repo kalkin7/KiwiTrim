@@ -311,7 +311,7 @@ def test_plan_destinations_rejects_path_like_suffix(tmp_path: Path) -> None:
 
 
 def test_save_payload_requires_in_place_confirmation(tmp_path: Path) -> None:
-    """원본과 같은 경로에 쓰려면 확인과 원본 지문이 모두 필요하다."""
+    """원본과 같은 경로에 쓰려면 확인(경로 키)과 원본 지문이 모두 필요하다."""
     src = tmp_path / "01권.txt"
     src.write_text("가\n", encoding="utf-8")
     digest = hashlib.sha256(src.read_bytes()).hexdigest()
@@ -320,10 +320,16 @@ def test_save_payload_requires_in_place_confirmation(tmp_path: Path) -> None:
     _error_of(StorageError, lambda: save_payload(src, b"new", opts))
     _error_of(
         StorageError,
-        lambda: save_payload(src, b"new", opts, confirm_in_place=True),
+        lambda: save_payload(
+            src, b"new", opts, approved=destination_key(src), source_digest=None
+        ),
     )
     saved = save_payload(
-        src, b"new", opts, confirm_in_place=True, source_digest=digest
+        src,
+        b"new",
+        opts,
+        approved=destination_key(src),
+        source_digest=digest,
     )
 
     assert saved == src
@@ -347,7 +353,7 @@ def test_save_payload_detects_same_size_content_change(tmp_path: Path) -> None:
             CleanOptions(output_mode=OUTPUT_OVERWRITE),
             stamp=stamp,
             source_digest=digest,
-            confirm_in_place=True,
+            approved=destination_key(src),
         ),
     )
     assert "바뀌었" in message
@@ -368,7 +374,9 @@ def test_process_file_does_not_overwrite_existing_without_permission(
     assert result.status == "error"
     assert target.read_text(encoding="utf-8") == "예전\n"
 
-    allowed = process_file(src, CleanOptions(), _engine(), allow_existing=True)
+    allowed = process_file(
+        src, CleanOptions(), _engine(), approved=[destination_key(target)]
+    )
     assert allowed.status == "ok"
     assert target.read_text(encoding="utf-8") != "예전\n"
 
@@ -599,6 +607,41 @@ def test_atomic_write_no_clobber(tmp_path: Path) -> None:
     fresh = tmp_path / "b.txt"
     atomic_write_bytes(fresh, b"new", replace=False)
     assert fresh.read_bytes() == b"new"
+
+
+def test_approval_does_not_bypass_input_protection(tmp_path: Path) -> None:
+    """승인이 있어도 목록의 다른 입력은 저장 경로로 쓰지 않는다."""
+    from kiwitrim.core.cleaner import GlossaryStaging, JobResult, _write_and_commit
+
+    first = tmp_path / "a.txt"
+    second = tmp_path / "b.txt"
+    first.write_text("가", encoding="utf-8")
+    second.write_text("나", encoding="utf-8")
+    result = JobResult(src=first, out_path=second)
+
+    _write_and_commit(
+        result,
+        b"new",
+        GlossaryStaging(),
+        CleanOptions(),
+        "",
+        approved=[destination_key(second)],
+        protected=[destination_key(second)],
+    )
+
+    assert result.status == "error"
+    assert second.read_text(encoding="utf-8") == "나"
+
+
+def test_fork_isolates_engine_evidence() -> None:
+    """fork()한 엔진은 근거·캐시가 독립이다(미리보기가 배치를 오염시키지 않는다)."""
+    engine = GlueEngine()
+    preview = engine.fork()
+
+    preview.set_glossary(["천마신교"])
+
+    assert preview._glossary == frozenset({"천마신교"})
+    assert engine._glossary == frozenset()
 
 
 def test_writer_does_not_infer_permission_from_same_path(tmp_path: Path) -> None:

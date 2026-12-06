@@ -457,21 +457,21 @@ def save_payload(
     stamp: tuple[int, int] | None = None,
     source_digest: str | None = None,
     lossy: bool = False,
-    allow_existing: bool = False,
-    confirm_in_place: bool = False,
+    approved: str | None = None,
     protected: Collection[str] = (),
 ) -> Path:
     """미리보기에서 계산해 둔 바이트를 실제 파일로 저장한다.
 
     - `source_digest`(원본 sha256)는 **필수**다. 교체 직전에 다시 확인한다.
-    - 원본과 같은 경로에 쓰려면 `confirm_in_place=True`가 필요하다.
-    - `protected`(목록의 다른 입력 경로 키)로는 쓰지 않는다.
+    - 덮어쓰기는 `approved`(사용자가 확인한 **저장 경로 키**)가 현재 대상과 같을 때만 한다.
+    - `protected`(목록의 다른 입력)는 승인과 무관하게 쓰지 않는다.
     """
     _check_suffix(opts.normalized_suffix())
     out_path = resolve_out_path(src, opts)
-    out_key = _path_key(out_path)
-    same = out_key == _path_key(src)
-    if out_key in set(protected) and not same:
+    expected = _path_key(out_path)
+    same = expected == _path_key(src)
+    approved_ok = approved is not None and approved == expected
+    if not same and expected in set(protected):
         raise StorageError("목록의 다른 입력 파일과 같은 경로입니다. 저장하지 않았습니다.")
     if source_digest is not None and file_sha256(src) != source_digest:
         raise StorageError("원본이 미리보기 이후에 바뀌었습니다. 미리보기를 다시 만들어 주세요.")
@@ -479,17 +479,19 @@ def save_payload(
         raise StorageError("원본이 미리보기 이후에 바뀌었습니다. 미리보기를 다시 만들어 주세요.")
     if lossy and same:
         raise StorageError("원본을 손실 없이 읽지 못해 덮어쓰지 않았습니다.")
-    if same and not confirm_in_place:
+    if same and not approved_ok:
         raise StorageError("원본을 덮어쓰려면 확인이 필요합니다.")
     if same and source_digest is None:
         raise StorageError(
             "원본을 덮어쓰려면 원본 지문(sha256)이 필요합니다. 미리보기를 다시 만들어 주세요."
         )
-    if not same and out_path.exists() and not allow_existing:
+    if not same and out_path.exists() and not approved_ok:
         raise StorageError(f"{out_path.name}이(가) 이미 있습니다. 덮어쓰지 않았습니다.")
 
     def _verify() -> None:
-        # 임시 파일을 다 쓴 뒤, 교체 **직전**에 원본을 다시 확인한다.
+        # 발행 직전 확인: 대상이 바뀌지 않았는가 + 원본이 바뀌지 않았는가
+        if _path_key(out_path) != expected:
+            raise StorageError("저장 경로가 확인 이후에 바뀌었습니다. 저장하지 않았습니다.")
         if same and source_digest is not None and file_sha256(src) != source_digest:
             raise StorageError(
                 "원본이 저장 직전에 바뀌었습니다. 미리보기를 다시 만들어 주세요(백업은 남겨 두었습니다)."
@@ -498,7 +500,7 @@ def save_payload(
     if same and opts.backup:
         make_backup(src)
     write_bytes_atomic(
-        out_path, payload, replace=same or allow_existing, verify=_verify
+        out_path, payload, replace=same or approved_ok, verify=_verify
     )
     return out_path
 
@@ -607,20 +609,23 @@ def _write_and_commit(
     opts: CleanOptions,
     note: str,
     *,
-    approved: bool = False,
+    approved: Collection[str] = (),
     protected: Collection[str] = (),
 ) -> None:
     """손실 방지 확인 → 백업 → 원자 저장 → 용어집 반영.
 
     덮어쓰기 권한은 **경로 동일성으로 추론하지 않는다**: `덮어쓰기 모드`이거나
-    사용자가 그 경로를 승인(`approved`)한 경우에만 교체한다.
+    사용자가 **그 저장 경로 키**를 승인(`approved`)한 경우에만 교체한다.
+    다른 입력(`protected`)은 승인이 있어도 쓰지 않는다.
     """
     src = result.src
     out_path = result.out_path or src
     src_key = _path_key(src)
-    out_key = _path_key(out_path)
-    in_place = out_key == src_key
+    expected = _path_key(out_path)
+    in_place = expected == src_key
     overwrite_mode = opts.output_mode == OUTPUT_OVERWRITE
+    approved_keys = set(approved)
+    approved_ok = expected in approved_keys
 
     if result.decode_lossy and in_place:
         result.status = "error"
@@ -629,17 +634,17 @@ def _write_and_commit(
             "'원본과 동일' 대신 저장 인코딩을 직접 지정해 다시 시도해 주세요."
         )
         return
-    if in_place and not (overwrite_mode or approved):
+    if not in_place and expected in set(protected):
+        result.status = "error"
+        result.message = "목록의 다른 입력 파일과 같은 경로입니다. 저장하지 않았습니다."
+        return
+    if in_place and not (overwrite_mode or approved_ok):
         result.status = "error"
         result.message = (
             "저장 경로가 원본과 같아졌습니다(접미사·저장 폴더 확인). 원본을 덮어쓰지 않았습니다."
         )
         return
-    if out_key != src_key and out_key in set(protected) and not approved:
-        result.status = "error"
-        result.message = "목록의 다른 입력 파일과 같은 경로입니다. 저장하지 않았습니다."
-        return
-    if not in_place and out_path.exists() and not approved:
+    if not in_place and out_path.exists() and not approved_ok:
         result.status = "error"
         result.message = (
             f"'{out_path.name}'이(가) 이미 있습니다. 덮어쓰지 않았습니다"
@@ -647,12 +652,22 @@ def _write_and_commit(
         )
         return
 
+    def _verify() -> None:
+        # 발행 직전 확인: 확인했던 대상이 그대로인가(정션 재지정 대비)
+        if _path_key(out_path) != expected:
+            raise StorageError("저장 경로가 확인 이후에 바뀌었습니다. 저장하지 않았습니다.")
+        if not overwrite_mode and _path_key(out_path) not in approved_keys:
+            raise StorageError("덮어쓰기 승인이 확인되지 않았습니다. 저장하지 않았습니다.")
+
     try:
         if in_place and opts.backup:
             result.backup_path = make_backup(src)
         # 승인·덮어쓰기 모드에서만 교체, 아니면 원자적 no-clobber 발행.
         write_bytes_atomic(
-            out_path, payload, replace=(overwrite_mode or approved or in_place)
+            out_path,
+            payload,
+            replace=(overwrite_mode or approved_ok or in_place),
+            verify=_verify if (approved_ok or overwrite_mode) else None,
         )
     except StorageError as exc:
         result.status = "error"
@@ -676,7 +691,6 @@ def process_file(
     write: bool = True,
     keep_text: bool = False,
     progress: ProgressFn | None = None,
-    allow_existing: bool = False,
     approved: Collection[str] = (),
     protected: Collection[str] = (),
 ) -> JobResult:
@@ -748,7 +762,7 @@ def process_file(
         staged,
         opts,
         note,
-        approved=allow_existing or _path_key(out_path) in set(approved),
+        approved=approved,
         protected=protected,
     )
     if result.status == "ok" and not result.message and clean.stats.junctions == 0:

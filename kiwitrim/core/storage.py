@@ -126,8 +126,12 @@ def _publish_no_replace(tmp: Path, path: Path) -> None:
             os.rename(tmp, path)
         else:
             os.link(tmp, path)
-            with contextlib.suppress(OSError):
-                tmp.unlink()
+            for _ in range(2):  # 임시 이름 정리는 실패해도 발행은 성공이다
+                try:
+                    tmp.unlink()
+                    break
+                except OSError:
+                    continue
     except FileExistsError as exc:
         raise StorageError(f"{path.name}이(가) 이미 있습니다. 덮어쓰지 않았습니다.") from exc
     except OSError as exc:
@@ -241,19 +245,30 @@ def backup_name(path: Path, index: int) -> Path:
 
 
 def make_backup(path: Path, limit: int = 99) -> Path:
-    """원본을 .bak 으로 보존하고 그 경로를 돌려준다."""
+    """원본을 .bak 으로 보존하고 그 경로를 돌려준다.
+
+    백업 파일 이름은 `O_EXCL`로 **원자적으로 확보**한다(다른 인스턴스·다른 백업을 덮어쓰지 않는다).
+    """
     for index in range(limit + 1):
         candidate = backup_name(path, index)
-        if not candidate.exists():
-            break
-    else:
-        raise StorageError(f"{path.name} 백업이 너무 많습니다(.bak ~ .bak.{limit}).")
-
-    try:
-        shutil.copy2(path, candidate)
-    except OSError as exc:
-        raise StorageError(f"{path.name} 백업 실패: {exc.strerror or exc}") from exc
-    return candidate
+        try:
+            handle = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+        except FileExistsError:
+            continue
+        except OSError as exc:
+            raise StorageError(f"{path.name} 백업 실패: {exc.strerror or exc}") from exc
+        try:
+            with path.open("rb") as source, os.fdopen(handle, "wb") as target:
+                shutil.copyfileobj(source, target)
+                target.flush()
+                os.fsync(target.fileno())
+            shutil.copystat(path, candidate)
+        except OSError as exc:
+            with contextlib.suppress(OSError):
+                candidate.unlink(missing_ok=True)
+            raise StorageError(f"{path.name} 백업 실패: {exc.strerror or exc}") from exc
+        return candidate
+    raise StorageError(f"{path.name} 백업이 너무 많습니다(.bak ~ .bak.{limit}).")
 
 
 def list_backups(path: Path) -> list[Path]:

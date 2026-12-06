@@ -401,6 +401,9 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
             )
             return
         existing = existing_destinations(paths, opts)
+        # 승인·보호 키는 **대화상자 전에** 고정한다 — 그 사이 경로가 바뀌면 승인이 따라가지 않는다.
+        approved = [destination_key(path) for path in existing]
+        protected = [destination_key(path) for path in paths]
         if existing and not messagebox.askyesno(
             "이미 있는 파일",
             f"이미 있는 정리본 {len(existing)}개를 덮어씁니다:\n"
@@ -410,10 +413,6 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
             parent=self,
         ):
             return
-        # 승인은 **확인한 그 경로**(정규 키)에만 묶는다 — 실행 중 경로가 바뀌면 승인이 따라가지 않는다.
-        # 보호 목록(입력 경로 키)도 대화상자 전에 고정한다.
-        approved = [destination_key(path) for path in existing]
-        protected = [destination_key(path) for path in paths]
 
         self.results.clear()
         for path in paths:
@@ -447,7 +446,15 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
         self._worker_mode = MODE_PREVIEW
         self.status_var.set(f"미리보기 계산 중… {path.name}")
         self._begin_worker(
-            CleanWorker(self.engine, opts, [path], self.events, write=False, keep_text=True),
+            # 미리보기는 **독립 엔진**을 쓴다(공유 엔진의 근거·캐시를 바꾸지 않는다).
+            CleanWorker(
+                self.engine.fork(),
+                opts,
+                [path],
+                self.events,
+                write=False,
+                keep_text=True,
+            ),
             1,
         )
 
@@ -609,7 +616,7 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
             for path in self.filelist.all_paths()
             if destination_key(path) != src_key
         ]
-        approved = False
+        approved: str | None = None
         if in_place:
             if not messagebox.askyesno(
                 "원본 덮어쓰기",
@@ -617,7 +624,7 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
                 parent=self,
             ):
                 return
-            approved = True
+            approved = destination_key(out_path)
         elif out_path.exists():
             if not messagebox.askyesno(
                 "덮어쓰기 확인",
@@ -625,7 +632,7 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
                 parent=self,
             ):
                 return
-            approved = True
+            approved = destination_key(out_path)
         try:
             out_path = save_payload(
                 result.src,
@@ -634,8 +641,7 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
                 stamp=result.stamp,
                 source_digest=result.source_digest,
                 lossy=result.decode_lossy,
-                allow_existing=approved,
-                confirm_in_place=in_place,
+                approved=approved,
                 protected=protected,
             )
         except StorageError as exc:
