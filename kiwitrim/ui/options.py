@@ -17,7 +17,7 @@ from ..core.cleaner import (
 from ..core.corpus import SCOPE_CHOICES, SCOPE_FOLDER
 from ..core.encoding import ENCODING_CHOICES, NEWLINE_CHOICES
 from ..core.glue import GLUE_MODE_CHOICES, GlueMode
-from ..core.lexicon import build_from_zip, default_path, load_available
+from ..core.lexicon import build_from_zip, default_path, describe_available
 from ..core.segment import MODE_CHOICES, Mode
 from ..core.settings import AppSettings
 
@@ -289,18 +289,21 @@ class OptionsPanel(ttk.Frame):
         self._notify()
 
     # ------------------------------------------------------------- 일반어 사전
-    def _refresh_lexicon_status(self, explicit: str = "") -> None:
-        """지금 어떤 사전을 쓰는지 보여 준다(지정 → 변환본 → 포함된 사전)."""
-        words, source = load_available(explicit)
-        if words:
-            self.lexicon_status.configure(
-                text=f"사용 중: {source} · 명사 {len(words):,}개", foreground="#0b5cad"
-            )
-        else:
+    def _refresh_lexicon_status(self, explicit: str = "", count: int | None = None) -> None:
+        """지금 어떤 사전을 쓸지 보여 준다(사전을 실제로 펼치지 않는다)."""
+        source, known = describe_available(explicit)
+        if source == "없음":
             self.lexicon_status.configure(
                 text="사전 없음 — 고유어·일반어 구분 없이 용어집에 쌓입니다",
                 foreground="#b3261e",
             )
+            return
+        total = count if count is not None else known
+        suffix = f" · 명사 {total:,}개" if total else ""
+        self.lexicon_status.configure(
+            text=f"사용: {source}{suffix}",
+            foreground="#b3261e" if "손상" in source else "#0b5cad",
+        )
 
     def _browse_lexicon(self) -> None:
         path = filedialog.askopenfilename(
@@ -353,7 +356,8 @@ class OptionsPanel(ttk.Frame):
             self.after(120, lambda: self._poll_lexicon(events, target))
         elif kind == "done":
             self.var_lexicon.set(str(target))
-            self._refresh_lexicon_status(str(target))
+            made = value if isinstance(value, int) else None
+            self._refresh_lexicon_status(str(target), count=made)
             self._notify()
         else:
             self.lexicon_status.configure(text=f"실패: {value}", foreground="#b3261e")

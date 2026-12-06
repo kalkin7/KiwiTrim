@@ -12,14 +12,19 @@
 from __future__ import annotations
 
 import gzip
+import json
 import re
 import sys
 import zipfile
+import zlib
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
+from .storage import atomic_write_text
+
 LEXICON_NAME = "urimalsaem_nouns.txt"
 BUNDLE_NAME = "urimalsaem_nouns.txt.gz"
+BUNDLE_META = "urimalsaem_nouns.json"
 
 _ITEM = re.compile(r"<item>(.*?)</item>", re.DOTALL)
 _WORDINFO = re.compile(r"<wordInfo>(.*?)</wordInfo>", re.DOTALL)
@@ -55,11 +60,75 @@ def bundled_path() -> Path:
 
 
 def _read_archive(path: Path) -> frozenset[str]:
+    """gzip 사전을 읽는다(파일 서명 기준 캐시). 손상된 파일은 빈 집합."""
     try:
-        with gzip.open(path, "rt", encoding="utf-8") as handle:
-            return frozenset(handle.read().split())
-    except (OSError, EOFError, UnicodeDecodeError):
+        info = path.stat()
+    except OSError:
         return frozenset()
+    stamp = (info.st_size, info.st_mtime_ns)
+    cached = _ARCHIVE_CACHE.get(path)
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    try:
+        with gzip.open(path, "rb") as handle:
+            data = handle.read()
+        words = parse_words(data.decode("utf-8", errors="replace"))
+    except (OSError, EOFError, zlib.error):
+        return frozenset()
+    _ARCHIVE_CACHE[path] = (stamp, words)
+    return words
+
+
+def parse_words(text: str) -> frozenset[str]:
+    """한 줄 한 단어 목록을 집합으로 바꾼다(형식이 흐트러져도 견딤)."""
+    words: set[str] = set()
+    for line in text.splitlines():
+        for piece in line.split():
+            if _HANGUL.match(piece):
+                words.add(piece)
+    return frozenset(words)
+
+
+def bundled_meta_path(bundled: Path | None = None) -> Path:
+    """포함된 사전의 요약 정보 파일(개수·해시·출처)."""
+    return (bundled or bundled_path()).with_name(BUNDLE_META)
+
+
+def bundled_info(bundled: Path | None = None) -> dict[str, object]:
+    """포함된 사전의 요약 정보. 없거나 깨지면 빈 dict."""
+    try:
+        raw = json.loads(bundled_meta_path(bundled).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def bundled_count(bundled: Path | None = None) -> int | None:
+    """사전을 펼치지 않고 개수를 얻는다(UI 상태 표시용)."""
+    value = bundled_info(bundled).get("words")
+    return value if isinstance(value, int) and value >= 0 else None
+
+
+def describe_available(
+    explicit: str = "",
+    bundled: Path | None = None,
+) -> tuple[str, int | None]:
+    """어떤 사전을 쓸지 **읽지 않고** 알려준다(시작 시 비용 없음).
+
+    실제 단어 집합은 학습을 실행할 때 `load_available`이 읽는다.
+    """
+    target = explicit.strip()
+    if target and Path(target).is_file():
+        cached = _CACHE.get(Path(target))
+        return f"사용자 지정 · {Path(target).name}", len(cached[1]) if cached else None
+    converted = default_path()
+    if converted.is_file():
+        cached = _CACHE.get(converted)
+        return f"내려받기 변환 · {converted.name}", len(cached[1]) if cached else None
+    archive = bundled if bundled is not None else bundled_path()
+    if archive.is_file():
+        return "포함된 사전", bundled_count(bundled)
+    return "없음", 0
 
 
 def load_available(
@@ -84,6 +153,8 @@ def load_available(
     words = _read_archive(archive)
     if words:
         return words, "포함된 사전"
+    if archive.is_file():
+        return frozenset(), "포함된 사전 손상"
     return frozenset(), "없음"
 
 
@@ -137,12 +208,9 @@ def extract_nouns(
 
 
 def write_nouns(words: Iterable[str], path: Path) -> int:
-    """명사 목록을 정렬해 저장하고 개수를 돌려준다."""
+    """명사 목록을 정렬해 저장하고 개수를 돌려준다(개행은 항상 LF)."""
     ordered = sorted(set(words))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text("\n".join(ordered) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    atomic_write_text(path, "\n".join(ordered) + "\n")
     return len(ordered)
 
 
@@ -157,6 +225,7 @@ def build_from_zip(
 
 
 _CACHE: dict[Path, tuple[float, frozenset[str]]] = {}
+_ARCHIVE_CACHE: dict[Path, tuple[tuple[int, int], frozenset[str]]] = {}
 
 
 def load(path: Path | None = None) -> frozenset[str]:
@@ -179,3 +248,4 @@ def load(path: Path | None = None) -> frozenset[str]:
 
 def clear_cache() -> None:
     _CACHE.clear()
+    _ARCHIVE_CACHE.clear()

@@ -29,6 +29,7 @@ $assets      = Join-Path $scriptDir 'assets'
 $icon        = Join-Path $assets 'kiwitrim.ico'
 $splash      = Join-Path $assets 'splash.png'
 $lexicon     = Join-Path $assets 'urimalsaem_nouns.txt.gz'
+$notice      = Join-Path $assets 'NOTICE_urimalsaem.txt'
 $distDir     = Join-Path $root 'dist'
 $workDir     = Join-Path $root 'build\kiwitrim'
 $specDir     = Join-Path $root 'build'
@@ -39,9 +40,16 @@ foreach ($path in @($entry, $icon, $splash)) {
         throw "필요한 파일이 없습니다: $path (python tools/make_assets.py 를 먼저 실행하세요)"
     }
 }
-if (-not (Test-Path $lexicon)) {
+if ($Variant -eq 'full') {
+    # full 배포판은 일반어 사전과 출처 고지문이 **반드시** 들어가야 한다.
+    foreach ($required in @($lexicon, $notice)) {
+        if (-not (Test-Path $required)) {
+            throw "full 프로파일에 필요한 자산이 없습니다: $required (python tools/make_lexicon_asset.py <우리말샘 ZIP>)"
+        }
+    }
+} elseif (-not (Test-Path $lexicon)) {
     Write-Host "경고: 포함된 일반어 사전이 없습니다($lexicon)." -ForegroundColor Yellow
-    Write-Host "      python tools/make_lexicon_asset.py <우리말샘 ZIP> 로 생성하세요(약 1.6MB)." -ForegroundColor Yellow
+    Write-Host "      slim 프로파일은 사용자가 첫 실행 시 사전을 지정할 수 있습니다." -ForegroundColor Yellow
 }
 
 # _kiwipiepy.pyd 는 abi3 확장이라 python3.dll(stable ABI shim)에 의존한다.
@@ -117,9 +125,21 @@ if ($LASTEXITCODE -ne 0) {
     throw "PyInstaller 빌드 실패 (exit $LASTEXITCODE)"
 }
 
-$target = Join-Path $distDir "$exeName.exe"
+# onefile은 dist\<이름>.exe, onedir은 dist\<이름>\<이름>.exe 이다.
+$target = if ($Mode -eq 'onedir') {
+    Join-Path $distDir (Join-Path $exeName "$exeName.exe")
+} else {
+    Join-Path $distDir "$exeName.exe"
+}
 if (-not (Test-Path $target)) {
     throw "빌드 결과물을 찾을 수 없습니다: $target"
+}
+if ($Variant -eq 'full' -and $Mode -eq 'onedir') {
+    # onedir은 자산이 _internal 아래에 들어간다 — 사전이 빠졌으면 배포 전에 실패시킨다.
+    $assetRoot = Join-Path $distDir (Join-Path $exeName '_internal\kiwitrim\assets')
+    if (-not (Test-Path (Join-Path $assetRoot 'urimalsaem_nouns.txt.gz'))) {
+        throw "onedir 결과물에 일반어 사전이 없습니다: $assetRoot"
+    }
 }
 $sizeMb = [math]::Round((Get-Item $target).Length / 1MB, 1)
 Write-Host "완료: $target ($sizeMb MB)" -ForegroundColor Green

@@ -1,0 +1,8 @@
+{
+  "asset": "urimalsaem_nouns.txt.gz",
+  "words": 442436,
+  "sha256": "1dcf56fc797c1aa89527a4366b860077c1d9ba1264caf8e810c6b452c49278b7",
+  "source_zip": "전체 내려받기_우리말샘_xml_20261202.zip",
+  "source_sha256": "35787058a2493da3a74a0d8217de421f3d7d484aed10c7bb9cdcca60d04fcf67",
+  "format": "한 줄 한 단어(UTF-8, LF) — 우리말샘 명사 표제어"
+}

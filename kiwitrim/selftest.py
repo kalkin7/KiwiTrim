@@ -77,11 +77,22 @@ def run(argv: list[str] | None = None) -> int:
         report["glue_sample"] = engine.glue(["남", "자가 다가온 것은"])[0]
 
         words, source = lexicon.load_available()
+        bundled = lexicon.bundled_path()
         report["lexicon"] = {
             "source": source,
             "words": len(words),
-            "bundled_exists": lexicon.bundled_path().is_file(),
+            "bundled_exists": bundled.is_file(),
+            "bundled_meta": lexicon.bundled_info(),
         }
+
+        # 포함 자산은 제품의 일부다. 없거나 읽을 수 없으면 성공(0)으로 끝내지 않는다.
+        problems: list[str] = report.setdefault("problems", [])  # type: ignore[assignment]
+        if not bundled.is_file():
+            problems.append(f"포함된 일반어 사전이 없습니다: {bundled}")
+        elif not words:
+            problems.append(f"포함된 일반어 사전을 읽지 못했습니다({source}): {bundled}")
+        if not (bundled.parent / "NOTICE_urimalsaem.txt").is_file():
+            problems.append("우리말샘 출처 고지문(NOTICE_urimalsaem.txt)이 없습니다")
 
         from .core.glossary import default_path as glossary_path
         from .core.glossary import migrate_legacy, program_dir, read_glossary, series_dir
@@ -133,7 +144,8 @@ def run(argv: list[str] | None = None) -> int:
     target = report_path()
     with contextlib.suppress(OSError):
         target.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    return 0 if "error" not in report else 1
+    problems = report.get("problems") or []
+    return 0 if "error" not in report and not problems else 1
 
 
 if __name__ == "__main__":
