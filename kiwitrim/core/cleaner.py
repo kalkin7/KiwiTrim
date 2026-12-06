@@ -89,7 +89,11 @@ class CleanOptions:
         )
 
     def normalized_blank(self) -> int:
-        return max(0, min(3, int(self.paragraph_blank)))
+        try:
+            value = int(self.paragraph_blank)
+        except (TypeError, ValueError):
+            value = 1
+        return max(0, min(3, value))
 
     def normalized_suffix(self) -> str:
         return self.suffix.strip()
@@ -646,6 +650,13 @@ def _write_and_commit(
             "저장 경로가 원본과 같아졌습니다(접미사·저장 폴더 확인). 원본을 덮어쓰지 않았습니다."
         )
         return
+    if overwrite_mode and not in_place:
+        # 확인받은 원본 자리가 아니면 덮어쓰기 모드도 권한이 아니다.
+        result.status = "error"
+        result.message = (
+            "원본 경로가 확인 이후에 바뀌었습니다. 원본을 덮어쓰지 않았습니다."
+        )
+        return
     if not in_place and out_path.exists() and not approved_ok:
         result.status = "error"
         result.message = (
@@ -668,7 +679,7 @@ def _write_and_commit(
         write_bytes_atomic(
             out_path,
             payload,
-            replace=(overwrite_mode or approved_ok or in_place),
+            replace=((in_place and overwrite_mode) or approved_ok),
             verify=_verify if (approved_ok or overwrite_mode) else None,
         )
     except StorageError as exc:
@@ -695,6 +706,7 @@ def process_file(
     progress: ProgressFn | None = None,
     approved: Collection[str] = (),
     protected: Collection[str] = (),
+    source_key: str | None = None,
 ) -> JobResult:
     """파일 하나를 읽어 정리하고(옵션에 따라) 저장한다.
 
@@ -710,7 +722,8 @@ def process_file(
         return JobResult(src=src, status="error", message=str(exc), options=opts)
 
     stamp = file_stamp(src)
-    source_key = _path_key(src)  # 읽기 전 신원 고정
+    # 원본 신원: 호출자가 **확인 시점에 고정한 키**를 주면 그것을 쓴다(읽기 전 재해석 금지).
+    bound_source = source_key or _path_key(src)
     try:
         data = read_bytes(src)
     except StorageError as exc:
@@ -767,7 +780,7 @@ def process_file(
         note,
         approved=approved,
         protected=protected,
-        source_key=source_key,
+        source_key=bound_source,
     )
     if result.status == "ok" and not result.message and clean.stats.junctions == 0:
         result.message = "이어붙일 줄이 없었습니다."

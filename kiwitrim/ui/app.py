@@ -383,6 +383,8 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
                 "저장 폴더", "고급 탭에서 정리본을 저장할 폴더를 먼저 지정해 주세요.", parent=self
             )
             return
+        # 확인 대화상자 **전에** 각 입력의 경로 신원을 고정한다(확인 도중 정셀 재지정 대비).
+        bound_sources = {str(path): destination_key(path) for path in paths}
         if opts.output_mode == OUTPUT_OVERWRITE and not messagebox.askyesno(
             "원본 덮어쓰기",
             "원본 파일을 덮어씁니다. 계속할까요?\n(백업 옵션이 켜져 있으면 .bak 파일을 먼저 만듭니다.)",
@@ -403,7 +405,7 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
         existing = existing_destinations(paths, opts)
         # 승인·보호 키는 **대화상자 전에** 고정한다 — 그 사이 경로가 바뀌면 승인이 따라가지 않는다.
         approved = [destination_key(path) for path in existing]
-        protected = [destination_key(path) for path in paths]
+        protected = list(bound_sources.values())
         if existing and not messagebox.askyesno(
             "이미 있는 파일",
             f"이미 있는 정리본 {len(existing)}개를 덮어씁니다:\n"
@@ -427,6 +429,7 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
                 write=True,
                 approved=approved,
                 protected=protected,
+                bound_sources=bound_sources,
             ),
             len(paths),
         )

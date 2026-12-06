@@ -766,6 +766,31 @@ def test_backup_missing_source_leaves_no_backup(tmp_path: Path) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
+def test_overwrite_mode_does_not_authorize_a_different_destination(
+    tmp_path: Path,
+) -> None:
+    """덮어쓰기 모드도 **확인한 원본 자리**에서만 교체한다."""
+    from kiwitrim.core.cleaner import GlossaryStaging, JobResult, _write_and_commit
+
+    src = tmp_path / "a.txt"
+    other = tmp_path / "c.txt"
+    src.write_text("가", encoding="utf-8")
+    other.write_text("다", encoding="utf-8")
+    result = JobResult(src=src, out_path=other)
+
+    _write_and_commit(
+        result,
+        b"new",
+        GlossaryStaging(),
+        CleanOptions(output_mode=OUTPUT_OVERWRITE),
+        "",
+        source_key=destination_key(src),
+    )
+
+    assert result.status == "error"
+    assert other.read_text(encoding="utf-8") == "다"
+
+
 def test_backup_rotation_and_restore() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         target = Path(tmp) / "a.txt"
