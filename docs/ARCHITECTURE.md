@@ -105,7 +105,9 @@
 | I21 | 쓰기 경계는 **계획과 별개로 한 번 더** 확인한다 | 계획 후에 생긴 파일·미리보기 저장 경로가 사전 검사를 우회한다 | `process_file(approved=, protected=)`, `save_payload(confirm_in_place=, source_digest=, protected=)`, `replace=False` 원자적 발행 |
 | I22 | 미리보기는 학습 상태를 **확정하지 않는다** | 미리보기가 '수집 완료'를 남기면 나중 저장이 그 단어를 영영 못 남긴다. 공유 엔진을 바꾸면 배치 판정도 오염된다 | `_apply_style_corpus(persist=)`, `harvest_later`/`mark_persisted`, `commit_staged`, `write` 가드 |
 | I23 | 갱신 경로는 **읽을 수 없는·바뀐 용어집을 덮어쓰지 않는다** | 파싱 실패를 빈 사전으로 보면 사용자 단어가 사라진다 | `glossary._read_for_update`, `_write_checked`(지문+sha256, 교체 직전 재확인), `GlossaryError` |
-| I24 | **경로 동일성은 덮어쓰기 권한이 아니다** | 정션 재지정 등으로 저장 경로가 원본과 같아질 수 있다 | `_write_and_commit`(모드·승인키만 인정), `protected` 입력 보호 |
+| I24 | **경로 동일성은 덮어쓰기 권한이 아니다** | 정션 재지정 등으로 저장 경로가 원본과 같아질 수 있다 | `_write_and_commit`(모드·승인키만 인정), `protected` 입력 보호(승인보다 우선) |
+| I25 | 승인은 **대화상자 전에 고정한 경로 키**, 발행 직전 재확인 | 확인 중 정션 재지정으로 다른 파일을 덮어쓸 수 있다 | `destination_key`, `save_payload(approved=)`, `atomic_write_bytes(verify=)` |
+| I26 | 미리보기는 **fork한 엔진**을 쓴다 | 공유 엔진의 근거·캐시가 바뀌면 다음 배치 판정이 오염된다 | `GlueEngine.fork`, `ui/app._start_preview` |
 
 ## 5. 스레딩 / 성능
 
