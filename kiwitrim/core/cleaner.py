@@ -37,7 +37,7 @@ from .storage import (
     file_sha256,
     file_stamp,
     make_backup,
-    read_bytes,
+    read_bytes_verified,
     write_bytes_atomic,
 )
 
@@ -153,6 +153,7 @@ class JobResult:
     source_digest: str | None = None
     staged: GlossaryStaging | None = None
     read_path: Path | None = None
+    source_bytes: bytes | None = None
 
 
 def _prepare_line(line: str, opts: CleanOptions, stats: CleanStats) -> str:
@@ -675,7 +676,9 @@ def _write_and_commit(
 
     try:
         if in_place and opts.backup:
-            result.backup_path = make_backup(result.read_path or src)
+            result.backup_path = make_backup(
+                result.read_path or src, data=result.source_bytes
+            )
         # 승인·덮어쓰기 모드에서만 교체, 아니면 원자적 no-clobber 발행.
         write_bytes_atomic(
             out_path,
@@ -709,6 +712,7 @@ def process_file(
     protected: Collection[str] = (),
     source_key: str | None = None,
     source_path: Path | None = None,
+    source_identity: tuple[int, int] | None = None,
 ) -> JobResult:
     """파일 하나를 읽어 정리하고(옵션에 따라) 저장한다.
 
@@ -737,7 +741,8 @@ def process_file(
     stamp = file_stamp(read_path)
     bound_source = source_key or _path_key(read_path)
     try:
-        data = read_bytes(read_path)
+        # 신원을 고정해 두었으면 **연 핸들**에서 확인하고 같은 핸들로 읽는다.
+        data = read_bytes_verified(read_path, source_identity)
     except StorageError as exc:
         return JobResult(src=src, status="error", message=str(exc))
 
@@ -778,6 +783,7 @@ def process_file(
         source_digest=digest,
         staged=staged,
         read_path=read_path,
+        source_bytes=data if write and opts.backup else None,
     )
 
     if not write:

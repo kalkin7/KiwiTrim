@@ -44,6 +44,7 @@ class CleanWorker(threading.Thread):
         protected: list[str] | None = None,
         bound_sources: dict[str, str] | None = None,
         bound_paths: dict[str, str] | None = None,
+        bound_ids: dict[str, tuple[int, int]] | None = None,
     ) -> None:
         super().__init__(daemon=True, name="KiwiTrimWorker")
         self.engine = engine
@@ -56,6 +57,7 @@ class CleanWorker(threading.Thread):
         self.protected = list(protected or [])
         self.bound_sources: dict[str, str] = dict(bound_sources or {})
         self.bound_paths: dict[str, str] = dict(bound_paths or {})
+        self.bound_ids: dict[str, tuple[int, int]] = dict(bound_ids or {})
         self.cancel_event = threading.Event()
 
     def cancel(self) -> None:
@@ -97,6 +99,7 @@ class CleanWorker(threading.Thread):
                     protected=self.protected,
                     source_key=self.bound_sources.get(str(path)),
                     source_path=self._bound_path(path),
+                    source_identity=self.bound_ids.get(str(path)),
                     progress=lambda fraction, i=index, p=path: self._emit(
                         "job_progress", path=p, index=i, total=total, progress=fraction
                     ),

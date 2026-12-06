@@ -33,7 +33,7 @@ from ..core.glossary import (
 from ..core.glue import GlueEngine, GlueMode
 from ..core.runtime import RuntimeInfo, activate, describe_resolution, resolve
 from ..core.settings import AppSettings, settings_path
-from ..core.storage import StorageError, list_backups
+from ..core.storage import StorageError, file_identity, list_backups
 from .filelist import FileList
 from .info import BackupDialog, InfoDialog
 from .options import OptionsPanel
@@ -387,11 +387,14 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
         # 확인 대화상자 **전에** 각 입력의 실제 경로와 신원 키를 **한 번의 해석**으로 고정한다.
         # (두 번 해석하면 그 사이 정셀이 바뀔 때 키와 읽기 경로가 서로 다른 파일을 가리킨다.)
         bound: dict[str, tuple[str, str]] = {}
+        bound_ids: dict[str, tuple[int, int] | None] = {}
         for path in paths:
             resolved = os.path.realpath(str(path))
             bound[str(path)] = (destination_key(Path(resolved)), resolved)
+            bound_ids[str(path)] = file_identity(Path(resolved))
         bound_sources = {key: value[0] for key, value in bound.items()}
         bound_paths = {key: value[1] for key, value in bound.items()}
+        ids = {key: value for key, value in bound_ids.items() if value is not None}
         if opts.output_mode == OUTPUT_OVERWRITE and not messagebox.askyesno(
             "원본 덮어쓰기",
             "원본 파일을 덮어씁니다. 계속할까요?\n(백업 옵션이 켜져 있으면 .bak 파일을 먼저 만듭니다.)",
@@ -438,6 +441,7 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
                 protected=protected,
                 bound_sources=bound_sources,
                 bound_paths=bound_paths,
+                bound_ids=ids,
             ),
             len(paths),
         )

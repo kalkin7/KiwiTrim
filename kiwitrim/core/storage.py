@@ -47,6 +47,48 @@ def read_bytes(path: Path) -> bytes:
         raise StorageError(f"{path.name} 읽기 실패: {exc.strerror or exc}") from exc
 
 
+def file_identity(path: Path) -> tuple[int, int] | None:
+    """파일 신원(볼륨, inode). 파일 시스템이 inode를 주지 않으면 None.
+
+    경로가 아니라 **파일 자체**를 식별해, 확인 후 정셀 재지정으로 다른 파일을
+    읽거나 덮어쓰는 것을 막는다.
+    """
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    if not info.st_ino:
+        return None
+    return (info.st_dev, info.st_ino)
+
+
+def read_bytes_verified(path: Path, identity: tuple[int, int] | None) -> bytes:
+    """연 핸들의 신원을 확인한 뒤 **같은 핸들**에서 읽는다(경로 재해석 경쟁 차단)."""
+    try:
+        handle = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    except OSError as exc:
+        raise StorageError(f"{path.name} 읽기 실패: {exc.strerror or exc}") from exc
+    try:
+        if identity is not None:
+            info = os.fstat(handle)
+            if (info.st_dev, info.st_ino) != identity:
+                raise StorageError(
+                    "원본 파일이 확인 이후에 바뀌었습니다. 원본을 읽거나 덮어쓰지 않았습니다."
+                )
+        chunks: list[bytes] = []
+        while True:
+            chunk = os.read(handle, 1 << 20)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        return b"".join(chunks)
+    except OSError as exc:
+        raise StorageError(f"{path.name} 읽기 실패: {exc.strerror or exc}") from exc
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(handle)
+
+
 def file_stamp(path: Path) -> tuple[int, int] | None:
     """(크기, 수정시각 ns). 없으면 None. 원본이 바뀌었는지 비교할 때 쓴다."""
     try:
@@ -250,18 +292,19 @@ def backup_name(path: Path, index: int) -> Path:
     return path.with_name(name if index == 0 else f"{name}.{index}")
 
 
-def make_backup(path: Path, limit: int = 99) -> Path:
+def make_backup(path: Path, limit: int = 99, data: bytes | None = None) -> Path:
     """원본을 .bak 으로 보존하고 그 경로를 돌려준다.
 
     - 원본을 **먼저 읽는다**(읽기 실패 시 백업 흔적을 남기지 않는다)
+    - `data`를 주면 다시 읽지 않는다(이미 확인한 바이트를 그대로 보존)
     - 백업은 임시 파일에 완성한 뒤 **덮어쓰지 않는 원자적 발행**으로 올린다
       (중간에 끊겨도 반쯤 쓴 .bak이 복원 목록에 보이지 않는다)
     """
-    data = read_bytes(path)
+    payload = read_bytes(path) if data is None else data
     for index in range(limit + 1):
         candidate = backup_name(path, index)
         try:
-            atomic_write_bytes(candidate, data, replace=False)
+            atomic_write_bytes(candidate, payload, replace=False)
         except DestinationExists:
             continue
         with contextlib.suppress(OSError):

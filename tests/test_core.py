@@ -766,6 +766,45 @@ def test_backup_missing_source_leaves_no_backup(tmp_path: Path) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
+def test_read_verified_rejects_identity_mismatch(tmp_path: Path) -> None:
+    """연 핸들의 신원이 확인 시점과 다르면 읽지 않는다."""
+    from kiwitrim.core.storage import file_identity, read_bytes_verified
+
+    first = tmp_path / "a.txt"
+    second = tmp_path / "b.txt"
+    first.write_text("AAA", encoding="utf-8")
+    second.write_text("BBB", encoding="utf-8")
+    identity = file_identity(first)
+    assert identity is not None
+
+    assert read_bytes_verified(first, identity) == b"AAA"
+    _error_of(StorageError, lambda: read_bytes_verified(second, identity))
+
+
+def test_process_file_rejects_identity_mismatch(tmp_path: Path) -> None:
+    """신원이 바뀐 원본은 처리 자체를 시작하지 않는다."""
+    from kiwitrim.core.storage import file_identity
+
+    listed = tmp_path / "a.txt"
+    other = tmp_path / "b.txt"
+    listed.write_text("AAA\n", encoding="utf-8")
+    other.write_text("BBB\n", encoding="utf-8")
+    identity = file_identity(other)
+    assert identity is not None
+
+    result = process_file(
+        listed,
+        CleanOptions(output_mode=OUTPUT_OVERWRITE),
+        _engine(),
+        source_key=destination_key(other),
+        source_path=other,
+        source_identity=identity,
+    )
+
+    assert result.status == "error"
+    assert listed.read_text(encoding="utf-8") == "AAA\n"
+
+
 def test_mismatched_bound_pair_is_rejected(tmp_path: Path) -> None:
     """키와 읽기 경로가 다른 파일을 가리키면 아무것도 하지 않는다."""
     listed = tmp_path / "a.txt"
