@@ -27,7 +27,7 @@ LuxuryTrim의 결과물에 실제로 그런 손상이 남습니다. Kiwi는 문�
 1. `KiwiTrim.exe`를 원하는 폴더에 둡니다(예: `D:\Tools\KiwiTrim\`).
 2. 실행하면 "처음 실행 준비" 창이 뜨고, 필요한 항목을 확인한 뒤 [예]를 누릅니다.
    - 일반어 사전(우리말샘 명사, 약 1.6MB) — GitHub 릴리스에서 받아 **exe 옆**에 설치
-   - Kiwi 엔진(약 95MB, 처음 한 번) — PyPI에서 받아 **exe 옆 `kiwi_runtime`** 에 설치
+   - Kiwi 엔진(약 100MB, 처음 한 번) — PyPI에서 받아 **exe 옆 `kiwi_runtime`** 에 설치
 3. 끝나면 바로 사용할 수 있습니다. [아니오]를 누르면 `도구 > 일반어 사전 내려받기…` /
    `도구 > Kiwi 엔진 관리…`에서 나중에 받을 수 있습니다.
 
@@ -39,7 +39,7 @@ LuxuryTrim의 결과물에 실제로 그런 손상이 남습니다. Kiwi는 문�
 - **두 가지 문단 규칙**: 서식(들여쓰기) 기반 / 문장부호 기반 / **자동 감지**
 - **미리보기**: 저장 전에 원본↔정리본을 좌우로 비교, 이어진 지점을 노란색으로 표시
 - **드래그앤드롭**: 탐색기에서 txt 파일·폴더를 창에 끌어다 놓기
-- **폴더 일괄 처리**: 하위 폴더 포함, 진행률·남은 작업 표시, 중지 가능
+- **폴더 일괄 처리**: 하위 폴더 포함(옵션: `settings.json`의 `include_subdirs`), 진행률·남은 작업 표시, 중지 가능
 - **인코딩 자동 감지**: UTF-8 / UTF-8 BOM / CP949(EUC-KR), 출력 인코딩 선택
 - **데이터 보호**: 기본은 원본 보존(`-cleaned.txt` 생성), 덮어쓰기 시 `.bak` 백업, 백업에서 복원
   - 실행 전에 저장 경로를 검사하고, 저장 직전에 **한 번 더** 확인해 다른 입력이나 이미 있는 파일을 조용히 덮어쓰지 않습니다.
@@ -93,7 +93,7 @@ slim exe는 Kiwi를 포함하지 않으므로, 실행할 때 아래 순서로 �
 
 - 4번 덕분에 **PC에 이미 `pip install kiwipiepy`가 되어 있으면 그대로 동작**합니다.
 - 아무것도 없으면 [Kiwi 엔진] 버튼(또는 도구 메뉴)에서 **내려받아 설치**할 수 있습니다.
-  PyPI에서 kiwipiepy(abi3 휠)·kiwipiepy_model(sdist)·tqdm·numpy를 받아 지정한 폴더에 풀어 놓습니다(약 110MB, 2~3초).
+  PyPI에서 kiwipiepy(abi3 휠)·kiwipiepy_model(sdist)·tqdm·numpy를 받아 지정한 폴더에 풀어 놓습니다(약 100MB, 2~3초).
 - 설정(`runtime_source`/`runtime_path`/`kiwi_version`)은 `settings.json`에 저장되고, 이후 언제든 바꿀 수 있습니다.
 
 ### ⚠ 한글 경로 제약 (자동 우회)
@@ -184,7 +184,7 @@ Kiwi 사전에 없는 고유어(무협 용어·인명·지명)는 하드랩 접�
   조사·어미·용언 경계도 붙이지 않습니다(오탐 방지). 단, 용어집·사전에 등재된 합성어
   (`암흑마교`)는 이 판단을 이깁니다.
 - 줄이 이어진 **정리본(`*-cleaned.txt`)이 있으면 그것을 우선** 사용합니다(단어 경계가 정확합니다).
-- 실측(묵향 1권, 4,687 접합점): 띄움 판정 2,090개 중 **100개 보정**, 처리 시간 3.0s → 12s.
+- 실측(묵향 1권, 4,687 접합점): 띄움 판정 2,090개 중 **100개 보정**, 처리 시간 3.0s → 6.7s(코퍼스 인덱스 0.6s 포함).
   보정 내용은 대부분 실제 단어 복원(`일주천`, `마공들`, `무영문`, `청월검법`, `협정서`, `대설산`, `암흑마교`)입니다.
 
 한 시리즈를 한 폴더에 모아 두고 그 폴더 전체를 정리할 때 가장 효과가 큽니다.
@@ -269,14 +269,15 @@ KiwiTrim/
 │  └─ requirements.txt
 ├─ tests/
 │  ├─ conftest.py             # pytest 경로 설정
-│  ├─ test_core.py            # 73개: 인코딩·분해·접합·저장·무결성·골든
-│  ├─ test_runtime.py         # 18개: 엔진 탐색·검증·미러링·설치 계획
+│  ├─ test_core.py            # 79개: 인코딩·분해·접합·저장·무결성·골든
+│  ├─ test_runtime.py         # 23개: 엔진 탐색·검증·미러링·설치 계획
 │  ├─ test_corpus.py          # 17개: 표기 학습·고유어 수집
-│  ├─ test_glossary.py        # 26개: 시리즈별 용어집·잠금·격리
+│  ├─ test_glossary.py        # 29개: 시리즈별 용어집·잠금·격리
 │  ├─ test_lexicon.py         # 19개: 일반어 사전 파싱·로드·분류
 │  ├─ test_settings.py        #  7개: 설정 저장·이관·복구
 │  ├─ test_download.py        #  4개: 다운로더 체크섬·취소·원자적 교체
-│  └─ test_first_run.py       #  6개: 첫 실행 사전·엔진 자동 설치
+│  ├─ test_first_run.py       #  8개: 첫 실행 사전·엔진 자동 설치
+│  └─ test_ui.py              #  5개: 워커·정보 창·옵션·미리보기·상태 표시
 ├─ tools/
 │  ├─ make_assets.py          # 아이콘/스플래시 생성 (Pillow)
 │  ├─ make_lexicon_asset.py   # 우리말샘 ZIP → 명사 사전 자산 생성
@@ -296,15 +297,16 @@ KiwiTrim/
 ## 테스트
 
 ```powershell
-python -m pytest tests/test_core.py       # 로직·저장 무결성·골든 (73개)
-python -m pytest tests/test_runtime.py    # 엔진 탐색·검증·설치·미러링 (18개)
+python -m pytest tests/test_core.py       # 로직·저장 무결성·골든 (79개)
+python -m pytest tests/test_runtime.py    # 엔진 탐색·검증·설치·미러링 (23개)
 python -m pytest tests/test_corpus.py     # 표기 학습·고유어 수집 (17개)
-python -m pytest tests/test_glossary.py   # 용어집 격리·잠금·병합 (26개)
+python -m pytest tests/test_glossary.py   # 용어집 격리·잠금·병합 (29개)
 python -m pytest tests/test_lexicon.py    # 일반어 사전 파싱·로드·분류 (19개)
 python -m pytest tests/test_settings.py   # 설정 저장·이관·복구 (7개)
 python -m pytest tests/test_download.py   # 다운로더 체크섬·취소 (4개)
-python -m pytest tests/test_first_run.py  # 첫 실행 사전·엔진 설치 (6개)
-python -m pytest tests                    # 전체 한 번에 (170개)
+python -m pytest tests/test_first_run.py  # 첫 실행 사전·엔진 설치 (8개)
+python -m pytest tests/test_ui.py         # 워커·정보 창·옵션·미리보기·상태 (5개)
+python -m pytest tests                    # 전체 한 번에 (191개)
 ```
 
 가장 중요한 검증은 **골든 테스트**입니다. 서식 기반 모드 + 동일 옵션으로 처리한 결과가
@@ -360,7 +362,7 @@ dist\KiwiTrim.exe --selftest --sample 소설.txt  # 빌드 결과물
 | `glue_mode` | `kiwi` | 접합 판정 (`kiwi`/`space`/`nospace`) |
 | `learn_style` | `false` | 같은 폴더 텍스트로 작가 표기를 학습해 접합 판정 보정 |
 | `series_scope` | `folder` | 시리즈 범위: `file`(이 파일만) / `folder`(이 폴더만) / `recursive`(폴더+하위) |
-| `lexicon_path` | `` | 일반어 사전 파일 경로(비우면 앱에 포함된 사전 사용) |
+| `lexicon_path` | `` | 일반어 사전 파일 경로(비우면 설치된 사전 또는 포함된 사전 자동 탐색) |
 | `preserve_titles`, `slash_section` | `true` | 제목·시 줄 / `///` 구분줄 보존 |
 | `collapse_spaces`, `trim_lines`, `period_fix` | `true` | 이중 공백 / 좌우 여백 / 마침표 뒤 보정 |
 | `paragraph_blank` | `1` | 문단 사이 빈 줄 수(0~3) |

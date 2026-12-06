@@ -5,11 +5,17 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from kiwitrim import __version__
+
 ASSETS = ROOT / "kiwitrim" / "assets"
 
 BG = (31, 58, 95)
@@ -79,8 +85,8 @@ def make_splash() -> Path:
     draw.text((36, 52), "KiwiTrim", font=title, fill=WHITE)
     draw.rounded_rectangle([38, 112, 150, 118], radius=3, fill=ACCENT)
     draw.text((36, 134), "한글 TXT 하드랩 정리", font=body, fill=WHITE)
-    draw.text((36, 164), "Kiwi 형태소 분석 모델을 준비하는 중입니다…", font=small, fill=SUBTLE)
-    draw.text((width - 46, height - 34), "v1.0", font=small, fill=SUBTLE, anchor="rs")
+    draw.text((36, 164), "앱을 준비하는 중입니다…", font=small, fill=SUBTLE)
+    draw.text((width - 46, height - 34), f"v{__version__}", font=small, fill=SUBTLE, anchor="rs")
 
     splash_path = ASSETS / "splash.png"
     image.save(splash_path)

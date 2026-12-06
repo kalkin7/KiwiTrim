@@ -15,15 +15,16 @@ python -m kiwitrim.selftest              # 환경 점검 (kiwi_ready=true 확인
 
 | 목적 | 명령 | 기대 결과 |
 |---|---|---|
-| 로직만 빠르게 | `python -m pytest tests/test_core.py` | **73/73 통과** |
-| 엔진·설치 로직 | `python -m pytest tests/test_runtime.py` | **18/18 통과** |
+| 로직만 빠르게 | `python -m pytest tests/test_core.py` | **79/79 통과** |
+| 엔진·설치 로직 | `python -m pytest tests/test_runtime.py` | **23/23 통과** |
 | 표기 학습(코퍼스) | `python -m pytest tests/test_corpus.py` | **17/17 통과** |
-| 용어집 누적 | `python -m pytest tests/test_glossary.py` | **26/26 통과** |
+| 용어집 누적 | `python -m pytest tests/test_glossary.py` | **29/29 통과** |
 | 일반어 사전 | `python -m pytest tests/test_lexicon.py` | **19/19 통과** |
 | 설정·이관 | `python -m pytest tests/test_settings.py` | **7/7 통과** |
 | 다운로드 | `python -m pytest tests/test_download.py` | **4/4 통과** |
-| 첫 실행 | `python -m pytest tests/test_first_run.py` | **6/6 통과** |
-| (전체) `python -m pytest tests` | 8파일 | **170개 통과** |
+| 첫 실행 | `python -m pytest tests/test_first_run.py` | **8/8 통과** |
+| UI·워커 | `python -m pytest tests/test_ui.py` | **5/5 통과** |
+| (전체) `python -m pytest tests` | 9파일 | **191개 통과** |
 | 전체(창 생성 포함) | `python -m kiwitrim.selftest` | `kiwi_ready: true`, `ui_built: true`, `problems: []` |
 
 `pytest`가 `pyproject.toml`의 `pythonpath` 설정을 사용해 경로를 자동으로 맞춥니다.
@@ -69,8 +70,8 @@ python tools\capture_screens.py --only gif  # 일부만 (main|preview|gif|runtim
 # 2) 저장소 공개(최초 1회)
 gh repo create kalkin7/KiwiTrim --public --source . --remote origin --push
 # 3) 릴리스 자산 업로드(고정 URL: /releases/latest/download/<파일명>)
-gh release create v1.3.1 --title "v1.3.1 — slim 빌드 점검 수정·실행 파일명 정리" --notes-file <노트> `
-  kiwitrim\assets\urimalsaem_nouns.txt.gz kiwitrim\assets\urimalsaem_nouns.json
+gh release create v1.3.2 --title "v1.3.2 — 전면 검토·재리뷰 수정" --notes-file <노트> `
+  kiwitrim\assets\urimalsaem_nouns.txt.gz kiwitrim\assets\urimalsaem_nouns.json kiwitrim\assets\NOTICE_urimalsaem.txt
 # 4) slim onefile 빌드(기본) + 자체 점검
 pwsh -File kiwitrim\build.ps1
 dist\KiwiTrim.exe --selftest
