@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import os
 import queue
 import tkinter as tk
 from pathlib import Path
@@ -383,8 +384,9 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
                 "저장 폴더", "고급 탭에서 정리본을 저장할 폴더를 먼저 지정해 주세요.", parent=self
             )
             return
-        # 확인 대화상자 **전에** 각 입력의 경로 신원을 고정한다(확인 도중 정셀 재지정 대비).
+        # 확인 대화상자 **전에** 각 입력의 경로 신원과 실제 읽기 경로를 고정한다.
         bound_sources = {str(path): destination_key(path) for path in paths}
+        bound_paths = {str(path): os.path.realpath(str(path)) for path in paths}
         if opts.output_mode == OUTPUT_OVERWRITE and not messagebox.askyesno(
             "원본 덮어쓰기",
             "원본 파일을 덮어씁니다. 계속할까요?\n(백업 옵션이 켜져 있으면 .bak 파일을 먼저 만듭니다.)",
@@ -430,6 +432,7 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
                 approved=approved,
                 protected=protected,
                 bound_sources=bound_sources,
+                bound_paths=bound_paths,
             ),
             len(paths),
         )

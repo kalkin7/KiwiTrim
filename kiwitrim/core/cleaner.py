@@ -152,6 +152,7 @@ class JobResult:
     options: CleanOptions | None = None
     source_digest: str | None = None
     staged: GlossaryStaging | None = None
+    read_path: Path | None = None
 
 
 def _prepare_line(line: str, opts: CleanOptions, stats: CleanStats) -> str:
@@ -674,7 +675,7 @@ def _write_and_commit(
 
     try:
         if in_place and opts.backup:
-            result.backup_path = make_backup(src)
+            result.backup_path = make_backup(result.read_path or src)
         # 승인·덮어쓰기 모드에서만 교체, 아니면 원자적 no-clobber 발행.
         write_bytes_atomic(
             out_path,
@@ -707,6 +708,7 @@ def process_file(
     approved: Collection[str] = (),
     protected: Collection[str] = (),
     source_key: str | None = None,
+    source_path: Path | None = None,
 ) -> JobResult:
     """파일 하나를 읽어 정리하고(옵션에 따라) 저장한다.
 
@@ -721,11 +723,13 @@ def process_file(
     except DestinationError as exc:
         return JobResult(src=src, status="error", message=str(exc), options=opts)
 
-    stamp = file_stamp(src)
-    # 원본 신원: 호출자가 **확인 시점에 고정한 키**를 주면 그것을 쓴다(읽기 전 재해석 금지).
-    bound_source = source_key or _path_key(src)
+    # 원본 신원: 호출자가 **확인 시점에 고정한 경로·키**를 주면 그것을 쓴다.
+    # (읽기 후 경로를 다시 해석하면 다른 파일의 바이트로 원본을 덮어쓸 수 있다.)
+    read_path = Path(source_path) if source_path is not None else src
+    stamp = file_stamp(read_path)
+    bound_source = source_key or _path_key(read_path)
     try:
-        data = read_bytes(src)
+        data = read_bytes(read_path)
     except StorageError as exc:
         return JobResult(src=src, status="error", message=str(exc))
 
@@ -765,6 +769,7 @@ def process_file(
         options=opts,
         source_digest=digest,
         staged=staged,
+        read_path=read_path,
     )
 
     if not write:

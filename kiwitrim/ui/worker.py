@@ -43,6 +43,7 @@ class CleanWorker(threading.Thread):
         approved: list[str] | None = None,
         protected: list[str] | None = None,
         bound_sources: dict[str, str] | None = None,
+        bound_paths: dict[str, str] | None = None,
     ) -> None:
         super().__init__(daemon=True, name="KiwiTrimWorker")
         self.engine = engine
@@ -54,6 +55,7 @@ class CleanWorker(threading.Thread):
         self.approved = list(approved or [])
         self.protected = list(protected or [])
         self.bound_sources: dict[str, str] = dict(bound_sources or {})
+        self.bound_paths: dict[str, str] = dict(bound_paths or {})
         self.cancel_event = threading.Event()
 
     def cancel(self) -> None:
@@ -94,6 +96,7 @@ class CleanWorker(threading.Thread):
                     approved=self.approved,
                     protected=self.protected,
                     source_key=self.bound_sources.get(str(path)),
+                    source_path=self._bound_path(path),
                     progress=lambda fraction, i=index, p=path: self._emit(
                         "job_progress", path=p, index=i, total=total, progress=fraction
                     ),
@@ -110,6 +113,11 @@ class CleanWorker(threading.Thread):
             )
 
         self._emit("batch_done", index=total, total=total, progress=1.0)
+
+    def _bound_path(self, path: Path) -> Path | None:
+        """확인 시점에 고정한 실제 읽기 경로(없으면 None → 주어진 경로를 쓴다)."""
+        bound = self.bound_paths.get(str(path))
+        return Path(bound) if bound else None
 
     def _warmup(self) -> None:
         self._emit("warmup", message="Kiwi 준비 중…", progress=0.0)

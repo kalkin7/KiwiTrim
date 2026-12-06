@@ -766,6 +766,45 @@ def test_backup_missing_source_leaves_no_backup(tmp_path: Path) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
+def test_read_uses_bound_source_path(tmp_path: Path) -> None:
+    """확인 시점에 고정한 실제 경로에서 읽는다(경로 재해석으로 다른 파일을 읽지 않는다)."""
+    listed = tmp_path / "a.txt"
+    bound = tmp_path / "b.txt"
+    listed.write_text("AAA\n", encoding="utf-8")
+    bound.write_text("BBB\n", encoding="utf-8")
+
+    result = process_file(
+        listed,
+        CleanOptions(),
+        _engine(),
+        source_key=destination_key(bound),
+        source_path=bound,
+    )
+
+    assert result.status == "ok"
+    assert result.in_size == len(bound.read_bytes())
+    assert (tmp_path / "a-cleaned.txt").read_text(encoding="utf-8").strip() == "BBB"
+
+
+def test_overwrite_with_mismatched_bound_source_aborts(tmp_path: Path) -> None:
+    """확인한 원본과 실제로 읽은 파일이 다르면 덮어쓰지 않는다."""
+    listed = tmp_path / "a.txt"
+    bound = tmp_path / "b.txt"
+    listed.write_text("AAA\n", encoding="utf-8")
+    bound.write_text("BBB\n", encoding="utf-8")
+
+    result = process_file(
+        listed,
+        CleanOptions(output_mode=OUTPUT_OVERWRITE),
+        _engine(),
+        source_key=destination_key(bound),
+        source_path=bound,
+    )
+
+    assert result.status == "error"
+    assert listed.read_text(encoding="utf-8") == "AAA\n"
+
+
 def test_overwrite_mode_does_not_authorize_a_different_destination(
     tmp_path: Path,
 ) -> None:
