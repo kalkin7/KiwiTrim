@@ -15,13 +15,13 @@ python -m kiwitrim.selftest              # 환경 점검 (kiwi_ready=true 확인
 
 | 목적 | 명령 | 기대 결과 |
 |---|---|---|
-| 로직만 빠르게 | `python tests/test_core.py` | **56/56 통과** |
+| 로직만 빠르게 | `python tests/test_core.py` | **57/57 통과** |
 | 엔진·설치 로직 | `python tests/test_runtime.py` | **18/18 통과** |
 | 표기 학습(코퍼스) | `python tests/test_corpus.py` | **17/17 통과** |
 | 용어집 누적 | `python tests/test_glossary.py` | **26/26 통과** |
 | 일반어 사전 | `python tests/test_lexicon.py` | **18/18 통과** |
 | 설정·이관 | `python tests/test_settings.py` | **7/7 통과** |
-| (전체) `python -m pytest tests` | 6파일 | **142개 통과** |
+| (전체) `python -m pytest tests` | 6파일 | **143개 통과** |
 | 전체(창 생성 포함) | `python -m kiwitrim.selftest` | `kiwi_ready: true`, `ui_built: true`, `problems: []` |
 
 `pytest`가 있으면 `python -m pytest tests`도 동일하게 동작합니다(`pyproject.toml`에 `pythonpath` 설정됨).
