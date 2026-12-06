@@ -213,6 +213,13 @@
   모두 지원 안 함인 파일시스템만 문서화된 예외로 다른 확인(신원·크기·mtime·이중 해시)에 맡긴다.
 - 테스트 155 → **157개**.
 
+### 21차 리뷰 반영 — 변경 시각 질의 오류 분류
+
+- **Windows**: `ctypes.WinDLL("kernel32", use_last_error=True)`로 함수를 묶어 `GetLastError`를 정확히 읽는다.
+  `ERROR_NOT_SUPPORTED`/`ERROR_INVALID_PARAMETER`만 '지원 안 함', 그 외는 오류.
+- **POSIX**: `fstat` 오류는 `StorageError`로 전파하고, 성공했는데 필드가 없을 때만 '지원 안 함'.
+- 테스트 157 → **159개**.
+
 ## v1.2.0 — 2026-12-07 — 시리즈 표기 학습(작가 붙여쓰기 보정)
 
 ### 추가
