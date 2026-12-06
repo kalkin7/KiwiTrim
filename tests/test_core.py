@@ -439,6 +439,112 @@ def test_blank_zero_without_indent_keeps_boundary() -> None:
     assert first.startswith("  첫 문단")
 
 
+def test_process_file_rejects_path_like_suffix(tmp_path: Path) -> None:
+    """라이브러리 직접 호출도 경로를 벗어나는 접미사를 쓰지 못한다."""
+    src = tmp_path / "01권.txt"
+    src.write_text("가\n", encoding="utf-8")
+    opts = CleanOptions(suffix="/../../Other")
+
+    result = process_file(src, opts, _engine())
+
+    assert result.status == "error"
+    assert not (tmp_path / "Other.txt").exists()  # 폴더 밖으로 쓰지 않았다
+
+
+def test_process_file_rejects_blank_suffix_in_place(tmp_path: Path) -> None:
+    """접미사가 비어 원본을 덮어쓰게 되는 설정은 라이브러리에서도 거부한다."""
+    src = tmp_path / "01권.txt"
+    src.write_text("가나\n", encoding="utf-8")
+
+    result = process_file(src, CleanOptions(suffix=""), _engine())
+
+    assert result.status == "error"
+    assert src.read_text(encoding="utf-8") == "가나\n"
+
+
+def test_approval_is_per_destination(tmp_path: Path) -> None:
+    """사용자가 확인한 경로만 덮어쓴다(나중에 생긴 다른 파일은 보호)."""
+    first = tmp_path / "a.txt"
+    second = tmp_path / "b.txt"
+    first.write_text("가\n", encoding="utf-8")
+    second.write_text("나\n", encoding="utf-8")
+    approved = tmp_path / "a-cleaned.txt"
+    approved.write_text("예전A\n", encoding="utf-8")
+
+    ok = process_file(first, CleanOptions(), _engine(), approved_destinations=[approved])
+    assert ok.status == "ok"
+
+    # 승인 목록에 없던 b-cleaned.txt가 나중에 생겨도 덮어쓰지 않는다.
+    late = tmp_path / "b-cleaned.txt"
+    late.write_text("예전B\n", encoding="utf-8")
+    blocked = process_file(
+        second, CleanOptions(), _engine(), approved_destinations=[approved]
+    )
+
+    assert blocked.status == "error"
+    assert late.read_text(encoding="utf-8") == "예전B\n"
+
+
+def test_commit_staged_requires_success(tmp_path: Path) -> None:
+    """실패한 결과의 스테이징은 반영하지 않는다."""
+    from kiwitrim.core.cleaner import GlossaryStaging, JobResult, commit_staged
+
+    series = tmp_path / "series.txt"
+    staged = GlossaryStaging()
+    staged.merge(series, {"천마신교"})
+    failed = JobResult(src=tmp_path / "x.txt", status="error", staged=staged)
+
+    assert commit_staged(failed) == []
+    assert not series.exists()
+
+
+def test_harvest_marked_only_after_persistence(tmp_path: Path) -> None:
+    """'수집 완료' 표시는 용어집 저장이 끝난 뒤에만 남는다."""
+    from kiwitrim.core import cleaner
+    from kiwitrim.core.corpus import clear_cache, corpus_for_scope
+
+    clear_cache()
+    folder = tmp_path / "book"
+    folder.mkdir()
+    src = folder / "01권.txt"
+    src.write_text("머리 천마 꼬리\n", encoding="utf-8")
+    engine = _engine()
+    engine.set_corpus(None)
+    staged = cleaner.GlossaryStaging()
+
+    cleaner._apply_style_corpus(
+        src, CleanOptions(learn_style=True), engine, staged, persist=True
+    )
+    assert corpus_for_scope(src).terms_harvested is False  # 저장 전
+
+    staged.mark_persisted()
+    assert corpus_for_scope(src).terms_harvested is True
+
+
+def test_inside_accepts_folder_itself(tmp_path: Path) -> None:
+    from kiwitrim.core.cleaner import _inside
+
+    assert _inside(tmp_path, tmp_path / "a.txt")
+    assert _inside(tmp_path, tmp_path)
+    assert not _inside(tmp_path / "sub", tmp_path / "a.txt")
+
+
+def test_atomic_write_no_clobber(tmp_path: Path) -> None:
+    """replace=False면 이미 있는 파일을 건드리지 않는다(경쟁 방지)."""
+    from kiwitrim.core.storage import atomic_write_bytes
+
+    target = tmp_path / "a.txt"
+    target.write_text("예전", encoding="utf-8")
+    _error_of(
+        StorageError, lambda: atomic_write_bytes(target, b"new", replace=False)
+    )
+    assert target.read_text(encoding="utf-8") == "예전"
+
+    fresh = tmp_path / "b.txt"
+    atomic_write_bytes(fresh, b"new", replace=False)
+    assert fresh.read_bytes() == b"new"
+
+
 def test_backup_rotation_and_restore() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         target = Path(tmp) / "a.txt"

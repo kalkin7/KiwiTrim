@@ -421,7 +421,7 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
                 paths,
                 self.events,
                 write=True,
-                allow_existing=bool(existing),
+                approved_destinations=existing,
             ),
             len(paths),
         )
@@ -586,8 +586,10 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
             return
         # 미리보기는 **만들 때의 옵션**으로 저장한다(화면 옵션이 바뀌어도 바이트는 그대로).
         opts = result.options or self._current_options()
+        listed = [*self.filelist.all_paths(), result.src]
         try:
-            plan_destinations([result.src], opts, allow_existing=True)  # 경로 규칙·충돌 검사
+            # 목록의 **다른 입력**을 덮어쓰는지까지 확인한다(미리보기 저장도 같은 정책).
+            plan_destinations(listed, opts, allow_existing=True)
         except DestinationError as exc:
             messagebox.showerror("저장 경로", str(exc), parent=self)
             return
@@ -657,6 +659,11 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
 
     def _import_series_glossary(self) -> None:
         """이전 이름으로 저장된 시리즈 용어집을 지금 시리즈로 **합친다**(원본 유지)."""
+        if self._busy:
+            messagebox.showinfo(
+                "용어집 가져오기", "진행 중인 작업이 끝난 뒤에 시도해 주세요.", parent=self
+            )
+            return
         path = self.filelist.selected_path()
         if path is None:
             messagebox.showinfo(
@@ -675,7 +682,7 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
         target = series_path(path, opts.series_scope)
         try:
             added, total = import_series_glossary(Path(source), target)
-        except GlossaryError as exc:
+        except (GlossaryError, OSError) as exc:
             messagebox.showerror("용어집 가져오기", str(exc), parent=self)
             return
         self.status_var.set(

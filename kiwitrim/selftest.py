@@ -79,12 +79,11 @@ def run(argv: list[str] | None = None) -> int:
         words, source = lexicon.load_available()
         bundled = lexicon.bundled_path()
         # 실제로 배포되는 자산은 사용자 사전과 **별도로** 검증한다(사용자 사전이 가려서는 안 된다).
-        bundled_words, bundled_source = lexicon.load_available("", bundled=bundled)
+        bundled_words = lexicon.load_bundled(bundled)
         report["lexicon"] = {
             "source": source,
             "words": len(words),
             "bundled_exists": bundled.is_file(),
-            "bundled_source": bundled_source,
             "bundled_words": len(bundled_words),
             "bundled_meta": lexicon.bundled_info(),
         }
@@ -96,7 +95,7 @@ def run(argv: list[str] | None = None) -> int:
         if not bundled.is_file():
             problems.append(f"포함된 일반어 사전이 없습니다: {bundled}")
         elif not bundled_words:
-            problems.append(f"포함된 일반어 사전을 읽지 못했습니다({bundled_source}): {bundled}")
+            problems.append(f"포함된 일반어 사전을 읽지 못했습니다: {bundled}")
         elif len(bundled_words) < 100_000:
             problems.append(
                 f"포함된 일반어 사전이 너무 적습니다({len(bundled_words):,}개): {bundled}"

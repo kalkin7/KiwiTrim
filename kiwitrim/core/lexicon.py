@@ -98,6 +98,14 @@ def parse_words(text: str) -> frozenset[str]:
     return frozenset(words)
 
 
+def load_bundled(bundled: Path | None = None) -> frozenset[str]:
+    """**포함된** 사전만 직접 읽는다(사용자 목록·변환본을 거치지 않는다).
+
+    자체 점검·재현성 확인용이다. 실제 실행은 `load_available`을 쓴다.
+    """
+    return _read_archive(bundled or bundled_path())
+
+
 def bundled_meta_path(bundled: Path | None = None) -> Path:
     """포함된 사전의 요약 정보 파일(개수·해시·출처)."""
     return (bundled or bundled_path()).with_name(BUNDLE_META)

@@ -145,13 +145,8 @@ def legacy_path() -> Path:
     return default_path()
 
 
-def read_glossary(path: Path | None = None) -> dict[str, str]:
-    """용어집을 읽어 {단어: 품사} 로 돌려준다. 없거나 깨져도 예외를 내지 않는다."""
-    target = path or default_path()
-    try:
-        text = target.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return {}
+def _parse(text: str) -> dict[str, str]:
+    """용어집 텍스트를 {단어: 품사}로 읽는다."""
     words: dict[str, str] = {}
     for line in text.splitlines():
         line = line.strip()
@@ -163,6 +158,31 @@ def read_glossary(path: Path | None = None) -> dict[str, str]:
             continue
         words[word] = tag.strip() or DEFAULT_TAG
     return words
+
+
+def read_glossary(path: Path | None = None) -> dict[str, str]:
+    """용어집을 읽어 {단어: 품사} 로 돌려준다. 없거나 깨져도 예외를 내지 않는다(근거용)."""
+    target = path or default_path()
+    try:
+        return _parse(target.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return {}
+
+
+def _read_for_update(target: Path) -> dict[str, str]:
+    """갱신용 읽기. 없는 파일은 빈 사전, **읽을 수 없는 파일은 오류**다.
+
+    읽을 수 없는 용어집을 빈 것으로 보고 덮어쓰면 사용자의 기존 단어가 사라진다.
+    """
+    if not target.exists():
+        return {}
+    try:
+        return _parse(target.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError) as exc:
+        raise GlossaryError(
+            f"용어집을 읽지 못했습니다({target}): {exc}. "
+            "파일을 고치거나 백업한 뒤 다시 시도해 주세요."
+        ) from exc
 
 
 def _write_unlocked(words: dict[str, str], target: Path) -> None:
@@ -206,7 +226,7 @@ def merge_glossary(
     """
     target = path or default_path()
     with _locked(target):
-        current = read_glossary(target)
+        current = _read_for_update(target)
         before = len(current)
         for word in new_words:
             word = word.strip()
@@ -222,10 +242,13 @@ def import_series_glossary(source: Path, target: Path) -> tuple[int, int]:
     """이전 이름의 시리즈 용어집을 **비파괴적으로** 현재 시리즈 용어집에 합친다.
 
     원본 파일은 건드리지 않는다(사용자가 직접 만든 편집을 보존한다).
+    읽을 수 없는 파일은 빈 것으로 보지 않고 오류로 알린다.
     """
-    incoming = read_glossary(source)
+    if not source.is_file():
+        raise GlossaryError(f"가져올 용어집이 없습니다: {source}")
+    incoming = _read_for_update(source)
     with _locked(target):
-        current = read_glossary(target)
+        current = _read_for_update(target)
         before = len(current)
         for word, tag in incoming.items():
             current.setdefault(word, tag)
@@ -246,7 +269,7 @@ def prune_glossary(
     targets = {word for word in drop if word}
     target = path or default_path()
     with _locked(target):
-        current = read_glossary(target)
+        current = _read_for_update(target)
         kept = {word: tag for word, tag in current.items() if word not in targets}
         removed = len(current) - len(kept)
         if removed:

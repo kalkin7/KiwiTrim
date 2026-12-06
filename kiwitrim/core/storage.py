@@ -78,8 +78,12 @@ def _temp_beside(path: Path) -> Path:
     return Path(name)
 
 
-def atomic_write_bytes(path: Path, data: bytes) -> None:
-    """같은 폴더의 고유한 임시 파일에 쓴 뒤 원자적으로 교체한다."""
+def atomic_write_bytes(path: Path, data: bytes, *, replace: bool = True) -> None:
+    """같은 폴더의 고유한 임시 파일에 쓴 뒤 원자적으로 교체한다.
+
+    `replace=False`면 대상이 **이미 있을 때 실패**한다(하드링크 기반 no-clobber).
+    `exists()` 검사 후 `os.replace()` 사이에 다른 프로세스가 파일을 만드는 경쟁을 막는다.
+    """
     tmp: Path | None = None
     try:
         tmp = _temp_beside(path)
@@ -87,14 +91,36 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp, path)
-        tmp = None
+        if replace:
+            os.replace(tmp, path)
+            tmp = None
+        else:
+            _link_no_replace(tmp, path)
+            tmp = None
     except OSError as exc:
         raise StorageError(f"{path.name} 저장 실패: {exc.strerror or exc}") from exc
     finally:
         if tmp is not None:
             with contextlib.suppress(OSError):
                 tmp.unlink(missing_ok=True)
+
+
+def _link_no_replace(tmp: Path, path: Path) -> None:
+    """대상이 없을 때만 자리를 차지한다(하드링크는 원자적이고 덮어쓰지 않는다)."""
+    try:
+        os.link(tmp, path)
+    except FileExistsError as exc:
+        raise StorageError(f"{path.name}이(가) 이미 있습니다. 덮어쓰지 않았습니다.") from exc
+    except (AttributeError, OSError) as exc:
+        # 하드링크를 못 쓰는 파일 시스템: 존재 확인 후 교체(최선 노력).
+        if path.exists():
+            raise StorageError(
+                f"{path.name}이(가) 이미 있습니다. 덮어쓰지 않았습니다."
+            ) from exc
+        os.replace(tmp, path)
+        return
+    with contextlib.suppress(OSError):
+        tmp.unlink()
 
 
 def atomic_write_text(path: Path, text: str) -> None:
@@ -151,7 +177,12 @@ class FileLock:
             )
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            handle = self.path.open("a+b")
+            try:
+                handle = self.path.open("a+b")
+            except OSError as exc:
+                raise StorageError(
+                    f"{self.target.name} 잠금 파일을 열지 못했습니다: {exc.strerror or exc}"
+                ) from exc
             if handle.seek(0, os.SEEK_END) == 0:
                 handle.write(b"\0")  # 0바이트 파일은 잠금 구간이 없다
                 handle.flush()

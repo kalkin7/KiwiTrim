@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -179,6 +180,8 @@ class GlossaryStaging:
 
     merges: dict[Path, set[str]] = field(default_factory=dict)
     prunes: dict[Path, set[str]] = field(default_factory=dict)
+    # 용어집이 실제로 저장된 뒤에만 '수집 완료'로 표시할 코퍼스 인덱스들
+    pending_harvest: list[object] = field(default_factory=list)
 
     def merge(self, path: Path, words: Iterable[str]) -> None:
         bucket = self.merges.setdefault(path, set())
@@ -190,6 +193,15 @@ class GlossaryStaging:
 
     def words_for(self, path: Path) -> set[str]:
         return set(self.merges.get(path, set()))
+
+    def harvest_later(self, index: object) -> None:
+        """이번 실행에서 고유어 수집을 마쳤다고 **저장 성공 후에** 표시한다."""
+        self.pending_harvest.append(index)
+
+    def mark_persisted(self) -> None:
+        for index in self.pending_harvest:
+            index.terms_harvested = True  # type: ignore[attr-defined]
+        self.pending_harvest.clear()
 
     def commit(self) -> list[str]:
         """디스크에 반영하고, 실패한 항목의 안내문을 돌려준다.
@@ -337,6 +349,11 @@ def _path_key(path: Path) -> str:
     return os.path.normcase(os.path.realpath(os.path.abspath(str(path))))
 
 
+def _approved_keys(paths: Collection[Path]) -> set[str]:
+    """사용자가 덮어쓰기를 확인한 저장 경로 키 집합."""
+    return {_path_key(path) for path in paths}
+
+
 _INVALID_SUFFIX = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
 
@@ -350,7 +367,7 @@ def _check_suffix(suffix: str) -> None:
 
 def _inside(folder: Path, path: Path) -> bool:
     """`path`가 `folder` 안(또는 자기 자신)인지 비교한다."""
-    base = _path_key(folder)
+    base = _path_key(folder).rstrip(os.sep)
     target = _path_key(path)
     return target == base or target.startswith(base + os.sep)
 
@@ -455,7 +472,7 @@ def save_payload(
         raise StorageError(f"{out_path.name}이(가) 이미 있습니다. 덮어쓰지 않았습니다.")
     if same and opts.backup:
         make_backup(src)
-    write_bytes_atomic(out_path, payload)
+    write_bytes_atomic(out_path, payload, replace=same or allow_existing)
     return out_path
 
 
@@ -465,12 +482,15 @@ def _series_glossary(src: Path, opts: CleanOptions) -> Path:
 
 
 def commit_staged(result: JobResult) -> list[str]:
-    """미리보기 저장이 성공한 뒤, 모아 둔 용어집 변경을 반영한다."""
+    """미리보기 저장이 **성공한 뒤**, 모아 둔 용어집 변경을 반영한다."""
     staged = result.staged
-    if staged is None:
+    if staged is None or result.status != "ok":
         return []
     result.staged = None
-    return staged.commit()
+    notes = staged.commit()
+    if not notes:
+        staged.mark_persisted()
+    return notes
 
 
 def _apply_style_corpus(
@@ -513,8 +533,8 @@ def _apply_style_corpus(
                 staged.merge(series, terms)
                 engine.extend_glossary(terms)  # 같은 배치의 다음 파일에도 근거로 반영
             if persist:
-                # 미리보기는 이 표시를 남기지 않는다 — 나중 저장에서 다시 수집·등재된다.
-                index.terms_harvested = True
+                # 용어집이 **저장된 뒤에** 수집 완료로 표시한다(저장 실패 시 다시 시도).
+                staged.harvest_later(index)
 
 
 def _harvest_terms(index, engine: GlueEngine) -> list[str]:
@@ -556,9 +576,13 @@ def _write_and_commit(
     opts: CleanOptions,
     note: str,
     *,
-    allow_existing: bool = False,
+    approved: bool = False,
 ) -> None:
-    """손실 방지 확인 → 백업 → 원자 저장 → 용어집 반영."""
+    """손실 방지 확인 → 백업 → 원자 저장 → 용어집 반영.
+
+    `approved`는 **이 특정 저장 경로**를 덮어쓰도록 사용자가 확인했다는 뜻이다.
+    확인이 없으면 이미 있는 파일을 건드리지 않고(원자적 no-clobber) 오류로 끝난다.
+    """
     src = result.src
     out_path = result.out_path or src
     in_place = _path_key(out_path) == _path_key(src)
@@ -569,7 +593,7 @@ def _write_and_commit(
             "'원본과 동일' 대신 저장 인코딩을 직접 지정해 다시 시도해 주세요."
         )
         return
-    if not in_place and out_path.exists() and not allow_existing:
+    if not in_place and out_path.exists() and not approved:
         result.status = "error"
         result.message = (
             f"'{out_path.name}'이(가) 이미 있습니다. 덮어쓰지 않았습니다"
@@ -580,13 +604,17 @@ def _write_and_commit(
     try:
         if in_place and opts.backup:
             result.backup_path = make_backup(src)
-        write_bytes_atomic(out_path, payload)
+        # 승인된 덮어쓰기만 교체한다. 아니면 원자적 no-clobber(경쟁 방지).
+        write_bytes_atomic(out_path, payload, replace=in_place or approved)
     except StorageError as exc:
         result.status = "error"
         result.message = str(exc)
         return
 
     notes = staged.commit()
+    if not notes:
+        staged.mark_persisted()  # 이제야 '수집 완료'로 표시한다
+    result.staged = None  # 텍스트 저장이 끝났으면 스테이징은 소비된다
     result.status = "ok"
     if notes:
         result.message = " ".join([note, *notes]) if note else " ".join(notes)
@@ -601,22 +629,31 @@ def process_file(
     keep_text: bool = False,
     progress: ProgressFn | None = None,
     allow_existing: bool = False,
+    approved_destinations: Collection[Path] = (),
 ) -> JobResult:
     """파일 하나를 읽어 정리하고(옵션에 따라) 저장한다.
 
     - 손실 있는 디코드(원본 인코딩 판정 실패)는 **원본 덮어쓰기를 거부**한다.
     - 용어집 변경은 메모리에 모아 두었다가 텍스트 저장이 성공한 뒤에 반영한다.
-    - 이미 있는 정리본은 `allow_existing=True`(사용자 확인) 없이는 덮어쓰지 않는다.
+    - 이미 있는 정리본은 사용자가 **그 경로**를 확인한 경우에만 쓴다
+      (`approved_destinations`, 또는 모든 경로 허용 `allow_existing=True`).
+    - 저장 경로가 원본과 같아지거나 폴더를 벗어나면 실행하지 않는다(라이브러리 직접 호출 포함).
     """
+    try:
+        planned = plan_destinations([src], opts, allow_existing=True)[0]
+    except DestinationError as exc:
+        return JobResult(src=src, status="error", message=str(exc), options=opts)
+
     stamp = file_stamp(src)
-    digest = file_sha256(src)
     try:
         data = read_bytes(src)
     except StorageError as exc:
         return JobResult(src=src, status="error", message=str(exc))
 
+    # 미리보기 지문은 **실제로 디코드한 바이트**에서 만든다(별도 재읽기 사이의 변경 방지).
+    digest = hashlib.sha256(data).hexdigest()
     decoded: DecodedText = decode_bytes(data)
-    out_path = resolve_out_path(src, opts)
+    out_path = planned.out_path
     staged = GlossaryStaging()
 
     _apply_style_corpus(src, opts, engine, staged, persist=write)
@@ -655,7 +692,12 @@ def process_file(
         return result
 
     _write_and_commit(
-        result, payload, staged, opts, note, allow_existing=allow_existing
+        result,
+        payload,
+        staged,
+        opts,
+        note,
+        approved=allow_existing or _path_key(out_path) in _approved_keys(approved_destinations),
     )
     if result.status == "ok" and not result.message and clean.stats.junctions == 0:
         result.message = "이어붙일 줄이 없었습니다."

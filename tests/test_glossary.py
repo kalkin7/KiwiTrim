@@ -248,6 +248,22 @@ def test_import_series_glossary_merges_without_touching_source(tmp_path: Path) -
     assert source.read_bytes() == before
 
 
+def test_import_refuses_unreadable_target(tmp_path: Path) -> None:
+    """읽을 수 없는 용어집을 빈 것으로 보고 덮어쓰지 않는다."""
+    from kiwitrim.core.glossary import GlossaryError
+
+    source = tmp_path / "old.txt"
+    write_glossary({"천마신교": "NNG"}, source)
+    target = tmp_path / "new.txt"
+    broken = b"\xff\xfe broken glossary"
+    target.write_bytes(broken)
+
+    with pytest.raises(GlossaryError):
+        import_series_glossary(source, target)
+
+    assert target.read_bytes() == broken
+
+
 def test_engine_reloads_when_series_changes(tmp_path: Path) -> None:
     """다른 시리즈로 넘어가면 이전 용어집이 남지 않는다."""
     first = tmp_path / "a.txt"
