@@ -36,6 +36,10 @@ class StorageError(RuntimeError):
     """파일 작업 실패."""
 
 
+class DestinationExists(StorageError):
+    """대상이 이미 있어 쓰지 않았을 때(no-clobber)."""
+
+
 def read_bytes(path: Path) -> bytes:
     try:
         return path.read_bytes()
@@ -133,7 +137,9 @@ def _publish_no_replace(tmp: Path, path: Path) -> None:
                 except OSError:
                     continue
     except FileExistsError as exc:
-        raise StorageError(f"{path.name}이(가) 이미 있습니다. 덮어쓰지 않았습니다.") from exc
+        raise DestinationExists(
+            f"{path.name}이(가) 이미 있습니다. 덮어쓰지 않았습니다."
+        ) from exc
     except OSError as exc:
         raise StorageError(f"{path.name} 저장 실패: {exc.strerror or exc}") from exc
 
@@ -247,26 +253,19 @@ def backup_name(path: Path, index: int) -> Path:
 def make_backup(path: Path, limit: int = 99) -> Path:
     """원본을 .bak 으로 보존하고 그 경로를 돌려준다.
 
-    백업 파일 이름은 `O_EXCL`로 **원자적으로 확보**한다(다른 인스턴스·다른 백업을 덮어쓰지 않는다).
+    - 원본을 **먼저 읽는다**(읽기 실패 시 백업 흔적을 남기지 않는다)
+    - 백업은 임시 파일에 완성한 뒤 **덮어쓰지 않는 원자적 발행**으로 올린다
+      (중간에 끊겨도 반쯤 쓴 .bak이 복원 목록에 보이지 않는다)
     """
+    data = read_bytes(path)
     for index in range(limit + 1):
         candidate = backup_name(path, index)
         try:
-            handle = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
-        except FileExistsError:
+            atomic_write_bytes(candidate, data, replace=False)
+        except DestinationExists:
             continue
-        except OSError as exc:
-            raise StorageError(f"{path.name} 백업 실패: {exc.strerror or exc}") from exc
-        try:
-            with path.open("rb") as source, os.fdopen(handle, "wb") as target:
-                shutil.copyfileobj(source, target)
-                target.flush()
-                os.fsync(target.fileno())
+        with contextlib.suppress(OSError):
             shutil.copystat(path, candidate)
-        except OSError as exc:
-            with contextlib.suppress(OSError):
-                candidate.unlink(missing_ok=True)
-            raise StorageError(f"{path.name} 백업 실패: {exc.strerror or exc}") from exc
         return candidate
     raise StorageError(f"{path.name} 백업이 너무 많습니다(.bak ~ .bak.{limit}).")
 

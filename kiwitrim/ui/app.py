@@ -62,7 +62,7 @@ def shell_open(target: Path) -> bool:
     """탐색기로 폴더를 연다(콘솔 창을 만들지 않는다)."""
     if not hasattr(ctypes, "windll"):
         return False
-    with contextlib.suppress(AttributeError, OSError):
+    with contextlib.suppress(AttributeError, OSError, ValueError):
         handle = ctypes.windll.shell32.ShellExecuteW(
             None, "open", str(target), None, None, SW_SHOWNORMAL
         )
@@ -617,6 +617,7 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
             if destination_key(path) != src_key
         ]
         approved: str | None = None
+        expected = destination_key(out_path)
         if in_place:
             if not messagebox.askyesno(
                 "원본 덮어쓰기",
@@ -624,7 +625,6 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
                 parent=self,
             ):
                 return
-            approved = destination_key(out_path)
         elif out_path.exists():
             if not messagebox.askyesno(
                 "덮어쓰기 확인",
@@ -632,7 +632,11 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
                 parent=self,
             ):
                 return
-            approved = destination_key(out_path)
+        else:
+            expected = None
+        if expected is not None:
+            # **대화상자 전에 만든** 키를 그대로 발행까지 넘긴다.
+            approved = expected
         try:
             out_path = save_payload(
                 result.src,

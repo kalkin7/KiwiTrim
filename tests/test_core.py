@@ -716,6 +716,56 @@ def test_process_file_rejects_blank_suffix_in_custom_dir(tmp_path: Path) -> None
     assert src.read_text(encoding="utf-8") == "가나\n"
 
 
+def test_writer_binds_source_identity_before_read(tmp_path: Path) -> None:
+    """읽기 전에 고정한 원본 신원과 달라지면(정셀 재지정) 원본으로 권한을 얻지 못한다."""
+    from kiwitrim.core.cleaner import GlossaryStaging, JobResult, _write_and_commit
+
+    first = tmp_path / "a.txt"
+    second = tmp_path / "b.txt"
+    first.write_text("가", encoding="utf-8")
+    second.write_text("나", encoding="utf-8")
+    result = JobResult(src=first, out_path=first)
+
+    _write_and_commit(
+        result,
+        b"new",
+        GlossaryStaging(),
+        CleanOptions(output_mode=OUTPUT_OVERWRITE),
+        "",
+        protected=[destination_key(second)],
+        source_key=destination_key(second),  # 읽기 전 신원이 달라졌다
+    )
+
+    assert result.status == "error"
+    assert first.read_text(encoding="utf-8") == "가"
+
+
+def test_backup_keeps_existing_bak(tmp_path: Path) -> None:
+    """백업 이름 확보가 원자적이라 기존 .bak을 덮어쓰지 않는다."""
+    from kiwitrim.core.storage import make_backup
+
+    target = tmp_path / "a.txt"
+    target.write_text("v2", encoding="utf-8")
+    first = tmp_path / "a.txt.bak"
+    first.write_text("예전 백업", encoding="utf-8")
+
+    made = make_backup(target)
+
+    assert made.name == "a.txt.bak.1"
+    assert first.read_text(encoding="utf-8") == "예전 백업"
+    assert made.read_text(encoding="utf-8") == "v2"
+
+
+def test_backup_missing_source_leaves_no_backup(tmp_path: Path) -> None:
+    """원본을 읽지 못하면 반쯤 쓴 백업을 남기지 않는다."""
+    from kiwitrim.core.storage import make_backup
+
+    missing = tmp_path / "없음.txt"
+    _error_of(StorageError, lambda: make_backup(missing))
+
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_backup_rotation_and_restore() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         target = Path(tmp) / "a.txt"

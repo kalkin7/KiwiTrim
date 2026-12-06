@@ -611,6 +611,7 @@ def _write_and_commit(
     *,
     approved: Collection[str] = (),
     protected: Collection[str] = (),
+    source_key: str | None = None,
 ) -> None:
     """손실 방지 확인 → 백업 → 원자 저장 → 용어집 반영.
 
@@ -620,7 +621,8 @@ def _write_and_commit(
     """
     src = result.src
     out_path = result.out_path or src
-    src_key = _path_key(src)
+    # 원본 신원은 **읽기 전에** 고정한 키를 쓴다(그 사이 정션이 바뀌어도 권한이 생기지 않는다).
+    src_key = source_key or _path_key(src)
     expected = _path_key(out_path)
     in_place = expected == src_key
     overwrite_mode = opts.output_mode == OUTPUT_OVERWRITE
@@ -708,6 +710,7 @@ def process_file(
         return JobResult(src=src, status="error", message=str(exc), options=opts)
 
     stamp = file_stamp(src)
+    source_key = _path_key(src)  # 읽기 전 신원 고정
     try:
         data = read_bytes(src)
     except StorageError as exc:
@@ -764,6 +767,7 @@ def process_file(
         note,
         approved=approved,
         protected=protected,
+        source_key=source_key,
     )
     if result.status == "ok" and not result.message and clean.stats.junctions == 0:
         result.message = "이어붙일 줄이 없었습니다."
