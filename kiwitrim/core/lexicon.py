@@ -68,7 +68,12 @@ def bundled_path() -> Path:
         frozen = Path(meipass) / "kiwitrim" / "assets" / BUNDLE_NAME
         if frozen.is_file():
             return frozen
-        return Path(meipass) / "assets" / BUNDLE_NAME
+        legacy = Path(meipass) / "assets" / BUNDLE_NAME
+        if legacy.is_file():
+            return legacy
+        if frozen.parent.is_dir():
+            return frozen
+        return legacy
     return Path(__file__).resolve().parent.parent / "assets" / BUNDLE_NAME
 
 

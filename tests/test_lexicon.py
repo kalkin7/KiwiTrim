@@ -329,3 +329,24 @@ def test_record_glossary_filters_general_words(tmp_path: Path) -> None:
     assert learned == ["천마신교"]
     assert staged.words_for(series) == {"천마신교"}
     assert not series.exists()  # 미리보기 단계에서는 저장하지 않는다
+
+
+def test_bundled_path_keeps_kiwitrim_assets_dir_in_slim_frozen(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """slim exe(_MEIPASS/kiwitrim/assets만 있고 사전은 없을 때)에서도 고지문 폴더를 유지한다."""
+    assets_dir = tmp_path / "kiwitrim" / "assets"
+    assets_dir.mkdir(parents=True)
+    (assets_dir / "NOTICE_urimalsaem.txt").write_text("우리말샘", encoding="utf-8")
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+
+    path = lexicon.bundled_path()
+
+    assert path == assets_dir / lexicon.BUNDLE_NAME
+    assert not path.is_file()
+    assert (path.parent / "NOTICE_urimalsaem.txt").is_file()
+
+    legacy = tmp_path / "assets" / lexicon.BUNDLE_NAME
+    legacy.parent.mkdir(parents=True)
+    legacy.write_bytes(b"")
+    assert lexicon.bundled_path() == legacy
