@@ -196,6 +196,11 @@ def sha256_stable(path: Path, identity: tuple[int, int] | None = None) -> str:
             )
         after = os.fstat(handle)
         change_after = _change_time(handle)
+        if change_before is not None and change_after is None:
+            # 한 번은 얻었는데 뒤에 못 얻으면 '지원 안 함'이 아니라 확인 실패다.
+            raise StorageError(
+                "저장 대상의 변경 시각을 다시 확인하지 못했습니다. 저장하지 않았습니다."
+            )
         if (
             change_before is not None
             and change_after is not None
@@ -209,17 +214,30 @@ def sha256_stable(path: Path, identity: tuple[int, int] | None = None) -> str:
             raise StorageError(
                 "저장 대상이 확인 중에 바뀌었습니다. 저장하지 않았습니다."
             )
-        # 해시하는 동안 **경로가 가리키는 대상**이 바뀌거나 내용이 바뀌었는지 본다.
-        # (핸들은 옛 파일을 계속 읽으므로 핸들 쪽 fstat만으로는 부족하다.)
+        # 마지막 확인: 경로가 지금 가리키는 파일을 **새 핸들**로 열어 상태·변경 시각을 본다.
         try:
-            named = path.stat()
+            verify_handle = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
         except OSError as exc:
             raise StorageError(
                 f"{path.name} 확인 실패: {exc.strerror or exc}"
             ) from exc
-        if _state(named) != _state(after):
+        try:
+            final = os.fstat(verify_handle)
+            final_change = _change_time(verify_handle)
+        finally:
+            with contextlib.suppress(OSError):
+                os.close(verify_handle)
+        if _state(final) != _state(after):
             raise StorageError(
                 "저장 대상이 확인 중에 바뀌었습니다. 저장하지 않았습니다."
+            )
+        if (
+            change_after is not None
+            and final_change is not None
+            and final_change != change_after
+        ):
+            raise StorageError(
+                "저장 대상 내용이 확인 중에 바뀌었습니다. 저장하지 않았습니다."
             )
         return second
     except OSError as exc:

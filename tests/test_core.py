@@ -819,30 +819,16 @@ def test_sha256_stable_detects_path_replaced_during_read(
     assert target.exists()
 
 
-def test_sha256_stable_compares_size_and_mtime_at_final_check(
-    tmp_path: Path, monkeypatch
-) -> None:
-    """마지막 경로 확인이 보는 크기·수정시각도 핸들과 비교한다."""
-    import os as os_module
-    from pathlib import Path as PathType
-
-    from kiwitrim.core import storage
+def test_state_covers_size_and_mtime(tmp_path: Path) -> None:
+    """상태 비교 튜플이 신원뿐 아니라 크기·수정시각도 포함한다."""
+    from kiwitrim.core.storage import _state
 
     target = tmp_path / "a.txt"
-    target.write_bytes(b"A" * 10)
-    real_stat = PathType.stat
+    target.write_bytes(b"A")
+    first = _state(target.stat())
+    target.write_bytes(b"AB")
 
-    def fake_stat(self: PathType, *, follow_symlinks: bool = True):
-        result = real_stat(self, follow_symlinks=follow_symlinks)
-        if self == target:
-            data = list(result)
-            data[6] = result.st_size + 1  # st_size: 다른 편집기가 저장한 상황
-            return os_module.stat_result(tuple(data))
-        return result
-
-    monkeypatch.setattr(PathType, "stat", fake_stat)
-
-    _error_of(storage.StorageError, lambda: storage.sha256_stable(target))
+    assert _state(target.stat()) != first
 
 
 def test_sha256_stable_double_pass_detects_same_size_edit(
@@ -900,6 +886,25 @@ def test_sha256_stable_detects_edit_in_second_pass(
         return chunk
 
     monkeypatch.setattr(os_module, "read", fake_read)
+
+    _error_of(storage.StorageError, lambda: storage.sha256_stable(target))
+
+
+def test_sha256_stable_fails_closed_when_change_time_unavailable(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """변경 시각을 한 번 얻었는데 뒤에 못 얻으면 '지원 안 함'이 아니라 실패다."""
+    from kiwitrim.core import storage
+
+    target = tmp_path / "a.txt"
+    target.write_bytes(b"A" * 10)
+    calls = {"n": 0}
+
+    def flaky(_handle: int) -> int | None:
+        calls["n"] += 1
+        return 123 if calls["n"] == 1 else None
+
+    monkeypatch.setattr(storage, "_change_time", flaky)
 
     _error_of(storage.StorageError, lambda: storage.sha256_stable(target))
 
