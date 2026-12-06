@@ -1,16 +1,19 @@
-"""용어집(누적 사용자 사전).
+"""용어집(시리즈별 고유어 누적 사전).
 
-시리즈 표기 학습이 근거를 확보한 단어를 `%APPDATA%\\KiwiTrim\\glossary.txt`에 쌓고,
-다음 실행(다른 책 포함)에서 Kiwi 사용자 사전으로 먼저 등록한다.
+시리즈 표기 학습이 근거를 확보한 **고유어**를 `<프로그램 폴더>\\glossary\\<시리즈키>.txt`에
+쌓고, 다음 실행(같은 시리즈)에서 접합 판정 근거로 다시 쓴다.
 
 - 사람이 직접 편집해도 된다(한 줄에 `단어<TAB>품사`).
 - `#`으로 시작하는 줄과 빈 줄은 무시한다.
-- 같은 폴더의 다른 책에도 적용되므로, 한 번 확인된 표기는 반복해서 고치지 않는다.
+- 저장 위치는 **프로그램 옆**이다(포터블). 쓸 수 없는 폴더면 조용히 다른 곳으로
+  옮기지 않고 오류로 알린다 — 사용자가 어디에 쌓이는지 모르는 상태를 만들지 않는다.
+- 시리즈 키는 이름 + 범위 + 실제 폴더 경로 해시다. 이름이 같은 다른 폴더
+  (`A\\1권`, `B\\1권`)가 같은 파일을 공유하지 않는다.
 """
 
 from __future__ import annotations
 
-import contextlib
+import hashlib
 import os
 import re
 import shutil
@@ -18,9 +21,12 @@ import sys
 from collections.abc import Iterable
 from pathlib import Path
 
+from .storage import FileLock, StorageError, atomic_write_text
+
 GLOSSARY_NAME = "glossary.txt"
 SERIES_DIR_NAME = "glossary"
 DEFAULT_TAG = "NNG"
+SCOPE_FILE_KEY = "file"
 _INVALID_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 _WHITESPACE = re.compile(r"\s+")
 HEADER = (
@@ -29,8 +35,15 @@ HEADER = (
 )
 
 
+class GlossaryError(RuntimeError):
+    """용어집을 읽거나 저장하지 못했을 때(사용자에게 알려야 하는 실패)."""
+
+
 def config_dir() -> Path:
-    """이전 버전의 설정 폴더(마이그레이션용)."""
+    """설정 폴더. `KIWITRIM_HOME` > Windows `%APPDATA%` > `~/.config`.
+
+    프로그램 폴더에 쓸 수 없을 때의 대체 위치가 아니라, **설정 파일**의 자리다.
+    """
     override = os.environ.get("KIWITRIM_HOME")
     if override:
         return Path(override)
@@ -46,33 +59,23 @@ def program_dir() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-def _is_writable(folder: Path) -> bool:
-    """폴더에 파일을 만들 수 있는지 확인한다(Program Files 같은 읽기 전용 대비)."""
-    probe = folder / ".kiwitrim_write_test"
-    try:
-        folder.mkdir(parents=True, exist_ok=True)
-        probe.write_text("", encoding="utf-8")
-    except OSError:
-        return False
-    finally:
-        with contextlib.suppress(OSError):
-            probe.unlink(missing_ok=True)
-    return True
+def _base_dir() -> Path:
+    """용어집 기준 폴더. 테스트·이식 설치를 위해 `KIWITRIM_HOME`을 우선한다."""
+    override = os.environ.get("KIWITRIM_HOME")
+    return Path(override) if override else program_dir()
 
 
 def default_path() -> Path:
-    """용어집 경로. **프로그램 폴더 우선**(포터블), 쓸 수 없을 때만 설정 폴더."""
-    override = os.environ.get("KIWITRIM_HOME")
-    if override:
-        return Path(override) / GLOSSARY_NAME
-    program = program_dir()
-    if _is_writable(program):
-        return program / GLOSSARY_NAME
-    return config_dir() / GLOSSARY_NAME
+    """이전 버전의 전역 용어집 경로(= 프로그램 폴더의 `glossary.txt`)."""
+    return _base_dir() / GLOSSARY_NAME
 
 
 def migrate_legacy(target: Path | None = None) -> bool:
-    """이전 버전의 설정 폴더 용어집을 프로그램 폴더로 한 번 옮긴다."""
+    """이전 설정 폴더(`%APPDATA%`)의 용어집을 프로그램 폴더로 한 번 복사한다.
+
+    **전역 용어집에만** 쓴다. 시리즈별 용어집으로 복사하면 다른 책의 고유어가
+    섞이므로 `load_glossary`는 이 함수를 호출하지 않는다.
+    """
     dest = target or default_path()
     if dest.is_file():
         return False
@@ -80,6 +83,7 @@ def migrate_legacy(target: Path | None = None) -> bool:
     if legacy == dest or not legacy.is_file():
         return False
     try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(legacy, dest)
     except OSError:
         return False
@@ -87,13 +91,8 @@ def migrate_legacy(target: Path | None = None) -> bool:
 
 
 def series_dir() -> Path:
-    """시리즈별 용어집을 담을 폴더(`<프로그램 폴더>\\glossary`)."""
-    override = os.environ.get("KIWITRIM_HOME")
-    if override:
-        return Path(override) / SERIES_DIR_NAME
-    program = program_dir()
-    base = program if _is_writable(program) else config_dir()
-    return base / SERIES_DIR_NAME
+    """시리즈별 용어집 폴더(`<프로그램 폴더>\\glossary`)."""
+    return _base_dir() / SERIES_DIR_NAME
 
 
 def sanitize_key(name: str) -> str:
@@ -106,14 +105,34 @@ def sanitize_key(name: str) -> str:
     return key[:80] or "default"
 
 
+def _canonical(folder: Path) -> str:
+    """폴더의 정규 경로(대소문자 무시). 심볼릭 링크·상대경로 차이를 흡수한다."""
+    try:
+        resolved = folder.resolve()
+    except OSError:
+        resolved = folder.absolute()
+    return os.path.normcase(str(resolved))
+
+
+def series_key(src: Path, scope: str = "folder") -> str:
+    """시리즈 키 = 읽기 좋은 이름 + (범위, 실제 폴더) 해시.
+
+    이름만 쓰면 `A\\1권`과 `B\\1권`, `A\\01권.txt`와 `B\\01권.txt`가 같은 파일을
+    공유한다. 해시를 붙여 서로 다른 시리즈를 분리한다.
+    """
+    base = sanitize_key(src.stem if scope == SCOPE_FILE_KEY else src.parent.name)
+    seed = f"{scope}|{_canonical(src.parent)}"
+    digest = hashlib.sha1(seed.encode("utf-8", "surrogatepass")).hexdigest()[:8]
+    return f"{base}-{digest}"
+
+
 def series_path(src: Path, scope: str = "folder") -> Path:
     """범위 옵션에 따른 시리즈 용어집 경로.
 
-    - `file` → 파일명(확장자 제외)
-    - 그 외(폴더·하위 포함) → 폴더명
+    - `file` → 파일명(확장자 제외) + 해시
+    - 그 외(폴더·하위 포함) → 폴더명 + 해시
     """
-    key = src.stem if scope == "file" else src.parent.name
-    return series_dir() / f"{sanitize_key(key)}.txt"
+    return series_dir() / f"{series_key(src, scope)}.txt"
 
 
 def legacy_path() -> Path:
@@ -137,22 +156,27 @@ def read_glossary(path: Path | None = None) -> dict[str, str]:
         word = word.strip()
         if not word:
             continue
-        words[word] = (tag.strip() or DEFAULT_TAG)
+        words[word] = tag.strip() or DEFAULT_TAG
     return words
 
 
-def write_glossary(words: dict[str, str], path: Path | None = None) -> None:
-    """용어집을 정렬해 원자적으로 저장한다(실패는 조용히 무시)."""
-    target = path or default_path()
+def _write_unlocked(words: dict[str, str], target: Path) -> None:
+    """잠금을 이미 잡은 상태에서 용어집을 원자적으로 저장한다."""
     body = "".join(f"{word}\t{tag}\n" for word, tag in sorted(words.items()) if word)
-    tmp = target.with_name(target.name + ".tmp")
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(HEADER + body, encoding="utf-8")
-        os.replace(tmp, target)
-    except OSError:
-        with contextlib.suppress(OSError):
-            tmp.unlink(missing_ok=True)
+        atomic_write_text(target, HEADER + body)
+    except (StorageError, OSError) as exc:
+        raise GlossaryError(
+            f"용어집을 저장하지 못했습니다({target}): {exc}. "
+            "프로그램 폴더에 쓸 수 있는지 확인해 주세요."
+        ) from exc
+
+
+def write_glossary(words: dict[str, str], path: Path | None = None) -> None:
+    """용어집을 정렬해 원자적으로 저장한다. 실패하면 `GlossaryError`."""
+    target = path or default_path()
+    with FileLock(target):
+        _write_unlocked(words, target)
 
 
 def merge_glossary(
@@ -160,17 +184,23 @@ def merge_glossary(
     path: Path | None = None,
     tag: str = DEFAULT_TAG,
 ) -> tuple[int, int]:
-    """새 단어를 기존 용어집에 합친다. (추가된 수, 전체 수)를 돌려준다."""
-    current = read_glossary(path)
-    before = len(current)
-    for word in new_words:
-        word = word.strip()
-        if word:
-            current.setdefault(word, tag)
-    added = len(current) - before
-    if added:
-        write_glossary(current, path)
-    return added, len(current)
+    """새 단어를 기존 용어집에 합친다. (추가된 수, 전체 수)를 돌려준다.
+
+    읽기-수정-쓰기 구간을 파일 잠금으로 직렬화해, 두 인스턴스가 동시에
+    갱신해도 한쪽이 사라지지 않게 한다.
+    """
+    target = path or default_path()
+    with FileLock(target):
+        current = read_glossary(target)
+        before = len(current)
+        for word in new_words:
+            word = word.strip()
+            if word:
+                current.setdefault(word, tag)
+        added = len(current) - before
+        if added:
+            _write_unlocked(current, target)
+        return added, len(current)
 
 
 def prune_glossary(
@@ -182,9 +212,11 @@ def prune_glossary(
     용어집은 고유어 전담, 일반어는 사전 전담으로 역할을 분리한다.
     """
     targets = {word for word in drop if word}
-    current = read_glossary(path)
-    kept = {word: tag for word, tag in current.items() if word not in targets}
-    removed = len(current) - len(kept)
-    if removed:
-        write_glossary(kept, path)
-    return removed
+    target = path or default_path()
+    with FileLock(target):
+        current = read_glossary(target)
+        kept = {word: tag for word, tag in current.items() if word not in targets}
+        removed = len(current) - len(kept)
+        if removed:
+            _write_unlocked(kept, target)
+        return removed

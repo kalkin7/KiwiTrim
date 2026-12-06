@@ -19,6 +19,7 @@ import re
 from collections import Counter
 from collections.abc import Collection
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 
 from .encoding import decode_bytes
@@ -33,6 +34,14 @@ ENDING_TAGS = frozenset({"ETM", "EF", "EC", "EP", "SF", "SE", "SS", "SO", "SW"})
 LEFT_BLOCK_TAGS = frozenset({"VCP", "VCN", "MM", "NR", "VV", "VA", "VX", "SL", "SN"})
 # 붙이면 안 되는 오른쪽 시작: 용언
 RIGHT_BLOCK_TAGS = frozenset({"VV", "VA", "VX", "VCP", "VCN"})
+
+# 단어가 실제로 끝났다고 볼 수 있는 줄 끝(하드랩 조각과 구분한다)
+CONFIRMED_ENDS = frozenset(
+    {
+        ".", "!", "?", "…", "⋯", '"', "”", "’", ")", "」", "』", "】", ">", "]", "}",
+        ":", ";", "—", "–",
+    }
+)
 
 MIN_WORD_COUNT = 2  # 코퍼스 어휘로 인정할 최소 등장 횟수
 VETO_HALF_COUNT = 5  # 양쪽 조각이 각각 이만큼 독립이면 경계로 인정
@@ -147,18 +156,26 @@ class CorpusIndex:
         right = [span for span in spans if span.start > position]
         if not left or not right:
             return None
-        last, first = left[-1].token, right[0].token
-        if last.tag in ENDING_TAGS or last.tag in LEFT_BLOCK_TAGS:
+        last, first = left[-1], right[0]
+        # 접합점 양쪽 토큰이 **실제로 붙어 있을 때만** 후보로 본다.
+        # (줄 안쪽에 이미 공백이 있으면 우리 편집으로 그 공백이 사라지지 않으므로
+        #  코퍼스 근거와 실제 결과 단어가 서로 다른 단어가 되어 버린다.)
+        if last.end != position or first.start != position + 1:
             return None
-        if last.tag.startswith("J"):
+        if last.token.tag in ENDING_TAGS or last.token.tag in LEFT_BLOCK_TAGS:
             return None
-        if first.tag in RIGHT_BLOCK_TAGS:
+        if last.token.tag.startswith("J"):
+            return None
+        if first.token.tag in RIGHT_BLOCK_TAGS:
             return None
         for k in range(min(MAX_GROUP_TOKENS, len(left)), 0, -1):
+            head = self._span_text(left[-k:])
+            if head is None:
+                continue
             for j in range(min(MAX_GROUP_TOKENS, len(right)), 0, -1):
-                head = "".join(span.token.form for span in left[-k:])
-                tail_tokens = right[:j]
-                tail = "".join(span.token.form for span in tail_tokens)
+                tail = self._span_text(right[:j])
+                if tail is None:
+                    continue
                 candidate = head + tail
                 if len(candidate) < 2 or self.evidence(candidate, extra_words) < MIN_WORD_COUNT:
                     continue
@@ -171,8 +188,16 @@ class CorpusIndex:
                 if both_independent and candidate not in extra_words:
                     return None
                 # 용어집에는 조사를 떼어낸 표제형으로 기록한다
-                return self._record_form(head, tail_tokens, candidate)
+                return self._record_form(head, right[:j], candidate)
         return None
+
+    @staticmethod
+    def _span_text(spans: list[TokenSpan]) -> str | None:
+        """토큰 구간이 빈틈없이 이어지면 문자열, 사이에 공백이 있으면 None."""
+        for before, after in pairwise(spans):
+            if before.end != after.start:
+                return None
+        return "".join(span.token.form for span in spans)
 
     @staticmethod
     def _record_form(head: str, tail_tokens: list[TokenSpan], candidate: str) -> str:
@@ -233,6 +258,17 @@ def junction_positions(lines: list[str]) -> list[int]:
     return positions
 
 
+def breaks_word(line: str) -> bool:
+    """이 줄 끝에서 단어가 실제로 끝났다고 볼 수 있는지(하드랩 조각과 구분)."""
+    stripped = line.rstrip()
+    return bool(stripped) and stripped[-1] in CONFIRMED_ENDS
+
+
+def ends_with_particle(token: str) -> bool:
+    """조사로 끝난 토큰은 줄이 끊겨도 단어가 완결됐다고 본다."""
+    return any(len(token) > len(tail) and token.endswith(tail) for tail in PARTICLE_TAILS)
+
+
 def index_texts(paths: list[Path], progress=None) -> CorpusIndex:
     """텍스트 묶음에서 어휘 인덱스를 만든다. 읽기 실패 파일은 건너뛴다.
 
@@ -249,19 +285,34 @@ def index_texts(paths: list[Path], progress=None) -> CorpusIndex:
             if progress is not None:
                 progress(position / total)
             continue
-        for line in text.splitlines():
-            for token in line.split():
+        lines = text.splitlines()
+        for line_index, line in enumerate(lines):
+            # 하드랩 경계(줄 끝이 문장부호가 아니고 다음 줄이 이어짐)의 조각은
+            # 독립 단어(exact)·단어 끝(final) 근거로 쓰지 않는다.
+            previous = lines[line_index - 1] if line_index else ""
+            following = lines[line_index + 1] if line_index + 1 < len(lines) else ""
+            left_wrapped = bool(previous.strip()) and not breaks_word(previous)
+            right_wrapped = bool(following.strip()) and not breaks_word(line)
+            pieces = line.split()
+            last_index = len(pieces) - 1
+            for offset, token in enumerate(pieces):
                 # '청월검법(靑月劍法)'처럼 한자 병기가 붙은 표기는 괄호를 떼고 센다
                 token = PAREN.sub("", token)
                 if not HANGUL_WORD.match(token):
                     continue
-                index.exact[token] += 1
-                index.final[token] += 1
-                for tail in PARTICLE_TAILS:
-                    if len(token) > len(tail) and token.endswith(tail):
-                        index.final[token[: -len(tail)]] += 1
+                starts_here = offset > 0 or not left_wrapped
+                ends_here = (
+                    offset < last_index or not right_wrapped or ends_with_particle(token)
+                )
                 for end in range(MIN_EVIDENCE_LEN, min(MAX_EVIDENCE_LEN, len(token)) + 1):
                     index.words[token[:end]] += 1
+                if starts_here and ends_here:
+                    index.exact[token] += 1
+                if ends_here:
+                    index.final[token] += 1
+                    for tail in PARTICLE_TAILS:
+                        if len(token) > len(tail) and token.endswith(tail):
+                            index.final[token[: -len(tail)]] += 1
         index.files += 1
         if progress is not None:
             progress(position / total)

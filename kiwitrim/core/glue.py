@@ -13,7 +13,7 @@ from enum import Enum
 from pathlib import Path
 
 from .corpus import CorpusIndex
-from .glossary import default_path, migrate_legacy, read_glossary
+from .glossary import default_path, read_glossary
 from .runtime import (
     REQUIRED_MODEL_FILES,
     model_dir_for,
@@ -71,7 +71,7 @@ class GlueEngine:
         self.corpus_joins = 0
         self.glossary_words = 0
         self.lexicon_source = ""
-        self._glossary_loaded = False
+        self._glossary_key: tuple[str, ...] | None = None
         self._learned: set[str] = set()
         self.warmup_error: str | None = None
         self._model_path: Path | None = None
@@ -132,6 +132,23 @@ class GlueEngine:
         """연결된 일반어 사전(우리말샘) 단어 집합."""
         return self._lexicon
 
+    def extend_glossary(self, words: Collection[str]) -> None:
+        """이번 실행에서 새로 학습한 단어를 **메모리 근거**에만 더한다.
+
+        같은 배치의 다음 파일이 학습 결과를 바로 쓸 수 있게 한다(디스크 반영은
+        저장이 성공한 뒤 `cleaner`가 한다).
+        """
+        extra = frozenset(words)
+        if not extra:
+            return
+        with self._lock:
+            merged = self._glossary | extra
+            if merged == self._glossary:
+                return
+            self._glossary = merged
+            self.glossary_words = len(merged)
+            self._refresh_evidence()
+
     def _refresh_evidence(self) -> None:
         """근거 집합(사전 + 용어집)을 다시 만들고 캐시를 비운다(락 보유 전제)."""
         self._evidence = self._lexicon | self._glossary
@@ -145,21 +162,24 @@ class GlueEngine:
         """용어집을 읽어 **판정 근거로만** 연결한다(Kiwi 사전 주입 없음).
 
         여러 파일을 주면 합쳐서 쓴다(시리즈 용어집 + 이전 전역 용어집).
+        경로 묶음이 바뀌면(다른 시리즈로 이동) 자동으로 다시 읽는다 —
+        이전 시리즈의 용어집이 다음 시리즈 판정에 남아 있지 않게 한다.
+        시리즈 용어집으로 전역 용어집을 복사하지는 않는다(`migrate_legacy`는 앱 시작 시 1회).
         """
+        if paths is None:
+            targets = [default_path()]
+        elif isinstance(paths, Path):
+            targets = [paths]
+        else:
+            targets = list(paths)
+        key = tuple(str(target) for target in targets)
         with self._lock:
-            if self._glossary_loaded and not force:
+            if not force and key == self._glossary_key:
                 return self.glossary_words
-            if paths is None:
-                targets = [default_path()]
-            elif isinstance(paths, Path):
-                targets = [paths]
-            else:
-                targets = list(paths)
             words: set[str] = set()
             for target in targets:
-                migrate_legacy(target)  # 이전 %APPDATA% 용어집을 프로그램 폴더로 이관
                 words.update(read_glossary(target))
-            self._glossary_loaded = True
+            self._glossary_key = key
             self.set_glossary(words)
             return self.glossary_words
 
@@ -300,7 +320,7 @@ class GlueEngine:
             self.warmup_error = None
             self.corpus_joins = 0
             self.glossary_words = 0
-            self._glossary_loaded = False
+            self._glossary_key = None
             self._lexicon = frozenset()
             self.lexicon_source = ""
             self._glossary = frozenset()
