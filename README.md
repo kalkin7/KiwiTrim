@@ -307,7 +307,8 @@ dist\KiwiTrim.exe --selftest --sample 소설.txt  # 빌드 결과물
 | 문서 | 읽을 사람 | 내용 |
 |---|---|---|
 | 이 README | 사용자 | 설치·사용법·옵션·문제 해결 |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 코드를 고치는 사람 | 모듈 책임, 데이터 흐름, **지켜야 할 불변식 10개** |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | 모두 | **왜 이렇게 만들었는지**(문제→선택지→결정→실측), 채택하지 않은 안, 남은 한계 |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 코드를 고치는 사람 | 모듈 책임, 데이터 흐름, **지켜야 할 불변식 16개** |
 | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | 코드를 고치는 사람 | 개발 루프, **옵션 추가 레시피**, 빌드·배포 체크리스트, 지뢰 목록 |
 | [`docs/BACKLOG.md`](docs/BACKLOG.md) | 다음 작업자 | 우선순위별 개선 후보(P1~P3)와 접근 방법 |
 | [`CHANGELOG.md`](CHANGELOG.md) | 모두 | 버전별 변경·수정·검증 결과 |
