@@ -180,7 +180,7 @@ def test_write_glossary_reports_failure(tmp_path: Path, monkeypatch) -> None:
     """저장 실패를 조용히 삼키지 않는다(사용자에게 알려야 한다)."""
     from kiwitrim.core import glossary
 
-    def boom(_path, _text) -> None:
+    def boom(_path, _text, *, replace: bool = True) -> None:
         raise OSError("액세스 거부")
 
     monkeypatch.setattr(glossary, "atomic_write_text", boom)
@@ -262,6 +262,39 @@ def test_import_refuses_unreadable_target(tmp_path: Path) -> None:
         import_series_glossary(source, target)
 
     assert target.read_bytes() == broken
+
+
+def test_write_checked_refuses_file_that_appeared(tmp_path: Path) -> None:
+    """읽을 때 없던 용어집이 그 사이 생겼으면 덮어쓰지 않는다."""
+    from kiwitrim.core import glossary
+    from kiwitrim.core.glossary import GlossaryError
+    from kiwitrim.core.storage import file_stamp
+
+    target = tmp_path / "g.txt"
+    assert file_stamp(target) is None
+    target.write_text("# 다른 프로그램\n천마신교\tNNG\n", encoding="utf-8")
+
+    with pytest.raises(GlossaryError):
+        glossary._write_checked({"마공": "NNG"}, target, None)
+
+    assert "천마신교" in target.read_text(encoding="utf-8")
+
+
+def test_write_checked_refuses_changed_stamp(tmp_path: Path) -> None:
+    """읽은 뒤에 다른 편집기가 바꿨으면 쓰지 않는다."""
+    from kiwitrim.core import glossary
+    from kiwitrim.core.glossary import GlossaryError
+    from kiwitrim.core.storage import file_stamp
+
+    target = tmp_path / "g.txt"
+    target.write_text("# 처음\n", encoding="utf-8")
+    stamp = file_stamp(target)
+    target.write_text("# 바뀜 그리고 더 길어진 내용\n", encoding="utf-8")
+
+    with pytest.raises(GlossaryError):
+        glossary._write_checked({}, target, stamp)
+
+    assert "바뀜" in target.read_text(encoding="utf-8")
 
 
 def test_engine_reloads_when_series_changes(tmp_path: Path) -> None:

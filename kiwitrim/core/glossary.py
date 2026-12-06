@@ -22,7 +22,7 @@ import sys
 from collections.abc import Iterable
 from pathlib import Path
 
-from .storage import FileLock, StorageError, atomic_write_text
+from .storage import FileLock, StorageError, atomic_write_text, file_stamp
 
 GLOSSARY_NAME = "glossary.txt"
 SERIES_DIR_NAME = "glossary"
@@ -185,16 +185,30 @@ def _read_for_update(target: Path) -> dict[str, str]:
         ) from exc
 
 
-def _write_unlocked(words: dict[str, str], target: Path) -> None:
+def _write_unlocked(words: dict[str, str], target: Path, *, replace: bool = True) -> None:
     """잠금을 이미 잡은 상태에서 용어집을 원자적으로 저장한다."""
     body = "".join(f"{word}\t{tag}\n" for word, tag in sorted(words.items()) if word)
     try:
-        atomic_write_text(target, HEADER + body)
+        atomic_write_text(target, HEADER + body, replace=replace)
     except (StorageError, OSError) as exc:
         raise GlossaryError(
             f"용어집을 저장하지 못했습니다({target}): {exc}. "
             "프로그램 폴더에 쓸 수 있는지 확인해 주세요."
         ) from exc
+
+
+def _write_checked(current: dict[str, str], target: Path, stamp: tuple[int, int] | None) -> None:
+    """읽은 뒤에 파일이 바뀌었으면 쓰지 않는다.
+
+    다른 편집기·동기화 클라이언트가 만든/바꿔 놓은 용어집을 모르는 사이에
+    덮어쓰지 않도록, 읽을 때의 지문과 지금을 비교한다. 읽을 때 파일이 없었다면
+    `replace=False`로 **원자적 생성**을 시도해 경쟁에서도 덮어쓰지 않는다.
+    """
+    if file_stamp(target) != stamp:
+        raise GlossaryError(
+            f"용어집이 그 사이에 바뀌었습니다({target}). 잠시 뒤 다시 시도해 주세요."
+        )
+    _write_unlocked(current, target, replace=stamp is not None)
 
 
 @contextlib.contextmanager
@@ -226,6 +240,7 @@ def merge_glossary(
     """
     target = path or default_path()
     with _locked(target):
+        stamp = file_stamp(target)
         current = _read_for_update(target)
         before = len(current)
         for word in new_words:
@@ -234,7 +249,7 @@ def merge_glossary(
                 current.setdefault(word, tag)
         added = len(current) - before
         if added:
-            _write_unlocked(current, target)
+            _write_checked(current, target, stamp)
         return added, len(current)
 
 
@@ -248,13 +263,14 @@ def import_series_glossary(source: Path, target: Path) -> tuple[int, int]:
         raise GlossaryError(f"가져올 용어집이 없습니다: {source}")
     incoming = _read_for_update(source)
     with _locked(target):
+        stamp = file_stamp(target)
         current = _read_for_update(target)
         before = len(current)
         for word, tag in incoming.items():
             current.setdefault(word, tag)
         added = len(current) - before
         if added:
-            _write_unlocked(current, target)
+            _write_checked(current, target, stamp)
         return added, len(current)
 
 
@@ -269,9 +285,10 @@ def prune_glossary(
     targets = {word for word in drop if word}
     target = path or default_path()
     with _locked(target):
+        stamp = file_stamp(target)
         current = _read_for_update(target)
         kept = {word: tag for word, tag in current.items() if word not in targets}
         removed = len(current) - len(kept)
         if removed:
-            _write_unlocked(kept, target)
+            _write_checked(kept, target, stamp)
         return removed

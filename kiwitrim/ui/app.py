@@ -16,6 +16,7 @@ from ..core.cleaner import (
     DestinationError,
     JobResult,
     commit_staged,
+    destination_key,
     existing_destinations,
     plan_destinations,
     resolve_out_path,
@@ -409,6 +410,8 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
             parent=self,
         ):
             return
+        # 승인은 **확인한 그 경로**(정규 키)에만 묶는다 — 실행 중 경로가 바뀌면 승인이 따라가지 않는다.
+        approved = [destination_key(path) for path in existing]
 
         self.results.clear()
         for path in paths:
@@ -421,7 +424,7 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
                 paths,
                 self.events,
                 write=True,
-                approved_destinations=existing,
+                approved=approved,
             ),
             len(paths),
         )
@@ -626,8 +629,8 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
         except StorageError as exc:
             messagebox.showerror("저장 실패", str(exc), parent=self)
             return
-        notes = commit_staged(result)  # 저장이 끝난 뒤에만 학습 결과를 반영
-        result.status = "ok"
+        result.status = "ok"  # 텍스트 저장이 끝났다 — 이제야 학습 결과를 반영한다
+        notes = commit_staged(result)
         result.out_path = out_path
         self.results[FileList.key_for(result.src)] = result
         self.filelist.apply_result(result)

@@ -23,6 +23,7 @@ from kiwitrim.core.cleaner import (
     CleanOptions,
     DestinationError,
     clean_text,
+    destination_key,
     existing_destinations,
     plan_destinations,
     process_file,
@@ -310,13 +311,20 @@ def test_plan_destinations_rejects_path_like_suffix(tmp_path: Path) -> None:
 
 
 def test_save_payload_requires_in_place_confirmation(tmp_path: Path) -> None:
-    """원본과 같은 경로에 쓰려면 명시적 확인이 필요하다."""
+    """원본과 같은 경로에 쓰려면 확인과 원본 지문이 모두 필요하다."""
     src = tmp_path / "01권.txt"
     src.write_text("가\n", encoding="utf-8")
+    digest = hashlib.sha256(src.read_bytes()).hexdigest()
     opts = CleanOptions(output_mode=OUTPUT_OVERWRITE, backup=False)
 
     _error_of(StorageError, lambda: save_payload(src, b"new", opts))
-    saved = save_payload(src, b"new", opts, confirm_in_place=True)
+    _error_of(
+        StorageError,
+        lambda: save_payload(src, b"new", opts, confirm_in_place=True),
+    )
+    saved = save_payload(
+        src, b"new", opts, confirm_in_place=True, source_digest=digest
+    )
 
     assert saved == src
     assert src.read_bytes() == b"new"
@@ -471,18 +479,39 @@ def test_approval_is_per_destination(tmp_path: Path) -> None:
     approved = tmp_path / "a-cleaned.txt"
     approved.write_text("예전A\n", encoding="utf-8")
 
-    ok = process_file(first, CleanOptions(), _engine(), approved_destinations=[approved])
+    ok = process_file(
+        first,
+        CleanOptions(),
+        _engine(),
+        approved=[destination_key(approved)],
+    )
     assert ok.status == "ok"
 
     # 승인 목록에 없던 b-cleaned.txt가 나중에 생겨도 덮어쓰지 않는다.
     late = tmp_path / "b-cleaned.txt"
     late.write_text("예전B\n", encoding="utf-8")
     blocked = process_file(
-        second, CleanOptions(), _engine(), approved_destinations=[approved]
+        second, CleanOptions(), _engine(), approved=[destination_key(approved)]
     )
 
     assert blocked.status == "error"
     assert late.read_text(encoding="utf-8") == "예전B\n"
+
+
+def test_commit_staged_applies_once_after_success(tmp_path: Path) -> None:
+    """스테이징은 성공한 결과에서 한 번만 반영된다(중복 적용 없음)."""
+    from kiwitrim.core.cleaner import GlossaryStaging, JobResult, commit_staged
+    from kiwitrim.core.glossary import read_glossary
+
+    series = tmp_path / "series.txt"
+    staged = GlossaryStaging()
+    staged.merge(series, {"천마신교"})
+    result = JobResult(src=tmp_path / "x.txt", status="ok", staged=staged)
+
+    assert commit_staged(result) == []
+    assert read_glossary(series) == {"천마신교": "NNG"}
+    assert commit_staged(result) == []  # 두 번째 호출은 아무것도 하지 않는다
+    assert len(read_glossary(series)) == 1
 
 
 def test_commit_staged_requires_success(tmp_path: Path) -> None:
@@ -499,7 +528,35 @@ def test_commit_staged_requires_success(tmp_path: Path) -> None:
 
 
 def test_harvest_marked_only_after_persistence(tmp_path: Path) -> None:
-    """'수집 완료' 표시는 용어집 저장이 끝난 뒤에만 남는다."""
+    """'수집 완료' 표시는 용어집 저장이 끝난 뒤에만 남는다(분석기가 있을 때만)."""
+    from kiwitrim.core import cleaner
+    from kiwitrim.core.corpus import clear_cache, corpus_for_scope
+
+    class _NoTerms:
+        def tokenize(self, _text: str) -> list[object]:
+            return []
+
+    clear_cache()
+    folder = tmp_path / "book"
+    folder.mkdir()
+    src = folder / "01권.txt"
+    src.write_text("머리 천마 꼬리\n", encoding="utf-8")
+    engine = _engine()
+    engine.set_corpus(None)
+    engine._kiwi = _NoTerms()
+    staged = cleaner.GlossaryStaging()
+
+    cleaner._apply_style_corpus(
+        src, CleanOptions(learn_style=True), engine, staged, persist=True
+    )
+    assert corpus_for_scope(src).terms_harvested is False  # 저장 전
+
+    staged.mark_persisted()
+    assert corpus_for_scope(src).terms_harvested is True
+
+
+def test_harvest_not_scheduled_without_analyzer(tmp_path: Path) -> None:
+    """분석기가 없으면 수집을 '마쳤다'고 표시하지 않는다(다음 실행에서 재시도)."""
     from kiwitrim.core import cleaner
     from kiwitrim.core.corpus import clear_cache, corpus_for_scope
 
@@ -515,10 +572,9 @@ def test_harvest_marked_only_after_persistence(tmp_path: Path) -> None:
     cleaner._apply_style_corpus(
         src, CleanOptions(learn_style=True), engine, staged, persist=True
     )
-    assert corpus_for_scope(src).terms_harvested is False  # 저장 전
-
     staged.mark_persisted()
-    assert corpus_for_scope(src).terms_harvested is True
+
+    assert corpus_for_scope(src).terms_harvested is False
 
 
 def test_inside_accepts_folder_itself(tmp_path: Path) -> None:

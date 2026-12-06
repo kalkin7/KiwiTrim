@@ -354,6 +354,15 @@ def _approved_keys(paths: Collection[Path]) -> set[str]:
     return {_path_key(path) for path in paths}
 
 
+def destination_key(path: Path) -> str:
+    """저장 경로의 정규 키. 승인은 **이 키**로만 비교한다.
+
+    승인 시점의 경로(정션 포함)가 쓰기 시점에 다른 곳을 가리키면 키가 달라지므로,
+    확인한 대상과 실제 쓰기 대상이 어긋날 수 없다.
+    """
+    return _path_key(path)
+
+
 _INVALID_SUFFIX = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
 
@@ -468,10 +477,19 @@ def save_payload(
         raise StorageError("원본을 손실 없이 읽지 못해 덮어쓰지 않았습니다.")
     if same and not confirm_in_place:
         raise StorageError("원본을 덮어쓰려면 확인이 필요합니다.")
+    if same and source_digest is None:
+        raise StorageError(
+            "원본을 덮어쓰려면 원본 지문(sha256)이 필요합니다. 미리보기를 다시 만들어 주세요."
+        )
     if not same and out_path.exists() and not allow_existing:
         raise StorageError(f"{out_path.name}이(가) 이미 있습니다. 덮어쓰지 않았습니다.")
     if same and opts.backup:
         make_backup(src)
+        # 백업을 뜨는 동안 바뀌었을 수 있다 — 교체 직전에 한 번 더 확인한다.
+        if file_sha256(src) != source_digest:
+            raise StorageError(
+                "원본이 저장 직전에 바뀌었습니다. 미리보기를 다시 만들어 주세요(백업은 남겨 두었습니다)."
+            )
     write_bytes_atomic(out_path, payload, replace=same or allow_existing)
     return out_path
 
@@ -527,14 +545,18 @@ def _apply_style_corpus(
             skip_suffixes=suffixes,
         )
         engine.set_corpus(index)
-        if not index.terms_harvested:
-            terms = _harvest_terms(index, engine)
-            if terms:
-                staged.merge(series, terms)
-                engine.extend_glossary(terms)  # 같은 배치의 다음 파일에도 근거로 반영
+        # 분석기가 없으면 '수집을 마쳤다'고 표시하지 않는다(다음 실행에서 다시 시도하게).
+        if index.terms_harvested or engine.backend is None:
+            return
+        terms = _harvest_terms(index, engine)
+        if terms:
+            staged.merge(series, terms)
             if persist:
-                # 용어집이 **저장된 뒤에** 수집 완료로 표시한다(저장 실패 시 다시 시도).
-                staged.harvest_later(index)
+                # 미리보기는 공유 엔진 상태를 바꾸지 않는다(배치 판정과 분리).
+                engine.extend_glossary(terms)
+        if persist:
+            # 용어집이 **저장된 뒤에** 수집 완료로 표시한다(저장 실패 시 다시 시도).
+            staged.harvest_later(index)
 
 
 def _harvest_terms(index, engine: GlueEngine) -> list[str]:
@@ -629,7 +651,7 @@ def process_file(
     keep_text: bool = False,
     progress: ProgressFn | None = None,
     allow_existing: bool = False,
-    approved_destinations: Collection[Path] = (),
+    approved: Collection[str] = (),
 ) -> JobResult:
     """파일 하나를 읽어 정리하고(옵션에 따라) 저장한다.
 
@@ -697,7 +719,7 @@ def process_file(
         staged,
         opts,
         note,
-        approved=allow_existing or _path_key(out_path) in _approved_keys(approved_destinations),
+        approved=allow_existing or _path_key(out_path) in set(approved),
     )
     if result.status == "ok" and not result.message and clean.stats.junctions == 0:
         result.message = "이어붙일 줄이 없었습니다."

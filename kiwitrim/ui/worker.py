@@ -41,7 +41,7 @@ class CleanWorker(threading.Thread):
         write: bool = True,
         keep_text: bool = False,
         allow_existing: bool = False,
-        approved_destinations: list[Path] | None = None,
+        approved: list[str] | None = None,
     ) -> None:
         super().__init__(daemon=True, name="KiwiTrimWorker")
         self.engine = engine
@@ -51,7 +51,7 @@ class CleanWorker(threading.Thread):
         self.write = write
         self.keep_text = keep_text
         self.allow_existing = allow_existing
-        self.approved_destinations = list(approved_destinations or [])
+        self.approved = list(approved or [])
         self.cancel_event = threading.Event()
 
     def cancel(self) -> None:
@@ -90,7 +90,7 @@ class CleanWorker(threading.Thread):
                     write=self.write,
                     keep_text=self.keep_text,
                     allow_existing=self.allow_existing,
-                    approved_destinations=self.approved_destinations,
+                    approved=self.approved,
                     progress=lambda fraction, i=index, p=path: self._emit(
                         "job_progress", path=p, index=i, total=total, progress=fraction
                     ),
