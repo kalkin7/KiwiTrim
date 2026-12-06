@@ -115,6 +115,39 @@ def file_sha256(path: Path) -> str | None:
     return digest.hexdigest()
 
 
+def sha256_stable(path: Path, identity: tuple[int, int] | None = None) -> str:
+    """한 핸들로 해시하고, **읽는 동안** 파일이 바뀌지 않았는지 확인한다.
+
+    해시 도중 다른 편집기가 내용을 바꿔 버리면(같은 inode), 그 사실을 놓칠 수 있다.
+    읽기 전후 `fstat`의 크기·수정시각을 비교하고, 읽기 전 신원도 함께 본다.
+    """
+    try:
+        handle = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    except OSError as exc:
+        raise StorageError(f"{path.name} 확인 실패: {exc.strerror or exc}") from exc
+    try:
+        before = os.fstat(handle)
+        if identity is not None and (before.st_dev, before.st_ino) != identity:
+            raise StorageError("대상 파일이 확인 이후에 바뀌었습니다. 저장하지 않았습니다.")
+        digest = hashlib.sha256()
+        while True:
+            chunk = os.read(handle, 1 << 20)
+            if not chunk:
+                break
+            digest.update(chunk)
+        after = os.fstat(handle)
+        if (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
+            raise StorageError(
+                "저장 대상이 확인 중에 바뀌었습니다. 저장하지 않았습니다."
+            )
+        return digest.hexdigest()
+    except OSError as exc:
+        raise StorageError(f"{path.name} 확인 실패: {exc.strerror or exc}") from exc
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(handle)
+
+
 def _temp_beside(path: Path) -> Path:
     """대상과 같은 폴더에 **고유한** 임시 파일을 만든다."""
     path.parent.mkdir(parents=True, exist_ok=True)

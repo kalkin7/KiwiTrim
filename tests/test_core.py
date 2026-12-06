@@ -766,6 +766,41 @@ def test_backup_missing_source_leaves_no_backup(tmp_path: Path) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
+def test_sha256_stable_detects_change_during_read(tmp_path: Path, monkeypatch) -> None:
+    """해시하는 동안 바뀐 파일은 거부한다(읽기 전후 지문 비교)."""
+    import os as os_module
+
+    from kiwitrim.core import storage
+
+    target = tmp_path / "a.txt"
+    target.write_bytes(b"A" * 10)
+    real_read = os_module.read
+    calls = {"n": 0}
+
+    def fake_read(fd: int, size: int) -> bytes:
+        chunk = real_read(fd, size)
+        calls["n"] += 1
+        if calls["n"] == 1:
+            target.write_bytes(b"B" * 20)  # 첫 청크를 읽은 뒤 다른 편집기가 저장
+        return chunk
+
+    monkeypatch.setattr(os_module, "read", fake_read)
+
+    _error_of(storage.StorageError, lambda: storage.sha256_stable(target))
+    assert target.read_bytes() == b"B" * 20
+
+
+def test_sha256_stable_returns_digest_for_stable_file(tmp_path: Path) -> None:
+    import hashlib
+
+    from kiwitrim.core.storage import sha256_stable
+
+    target = tmp_path / "a.txt"
+    target.write_text("가나다", encoding="utf-8")
+
+    assert sha256_stable(target) == hashlib.sha256(target.read_bytes()).hexdigest()
+
+
 def test_in_place_save_aborts_when_content_changed(tmp_path: Path) -> None:
     """처리 중 같은 파일 내용이 바뀌었으면(에디터 저장) 이전 바이트로 덮어쓰지 않는다."""
     from kiwitrim.core.cleaner import GlossaryStaging, JobResult, _write_and_commit

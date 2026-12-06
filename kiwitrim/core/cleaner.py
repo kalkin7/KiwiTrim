@@ -39,6 +39,7 @@ from .storage import (
     file_stamp,
     make_backup,
     read_bytes_verified,
+    sha256_stable,
     write_bytes_atomic,
 )
 
@@ -684,7 +685,7 @@ def _write_and_commit(
         if (
             in_place
             and result.source_digest is not None
-            and file_sha256(out_path) != result.source_digest
+            and sha256_stable(out_path, source_identity) != result.source_digest
         ):
             # 같은 파일이라도 내용이 바뀌었으면(에디터 자동 저장 등) 이전 바이트로 덮어쓰지 않는다.
             raise StorageError(
