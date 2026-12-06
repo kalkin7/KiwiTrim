@@ -15,13 +15,14 @@ python -m kiwitrim.selftest              # 환경 점검 (kiwi_ready=true 확인
 
 | 목적 | 명령 | 기대 결과 |
 |---|---|---|
-| 로직만 빠르게 | `python tests/test_core.py` | **16/16 통과** |
+| 로직만 빠르게 | `python tests/test_core.py` | **27/27 통과** |
 | 엔진·설치 로직 | `python tests/test_runtime.py` | **18/18 통과** |
-| 표기 학습(코퍼스) | `python tests/test_corpus.py` | **15/15 통과** |
-| 용어집 누적 | `python tests/test_glossary.py` | **8/8 통과** |
-| 일반어 사전 | `python tests/test_lexicon.py` | **13/13 통과** |
-| (전체) `python -m pytest tests` | 6파일 | **74개 통과** |
-| 전체(창 생성 포함) | `python -m kiwitrim.selftest` | `kiwi_ready: true`, `ui_built: true` |
+| 표기 학습(코퍼스) | `python tests/test_corpus.py` | **17/17 통과** |
+| 용어집 누적 | `python tests/test_glossary.py` | **19/19 통과** |
+| 일반어 사전 | `python tests/test_lexicon.py` | **16/16 통과** |
+| 설정·이관 | `python tests/test_settings.py` | **6/6 통과** |
+| (전체) `python -m pytest tests` | 6파일 | **103개 통과** |
+| 전체(창 생성 포함) | `python -m kiwitrim.selftest` | `kiwi_ready: true`, `ui_built: true`, `problems: []` |
 
 `pytest`가 있으면 `python -m pytest tests`도 동일하게 동작합니다(`pyproject.toml`에 `pythonpath` 설정됨).
 
@@ -38,7 +39,11 @@ python run_kiwitrim.py          # 또는 python -m kiwitrim.main
 ```powershell
 python tools\make_lexicon_asset.py "F:\...\전체 내려받기_우리말샘_xml_YYYYMMDD.zip"
 # → 명사 44만여 개 → kiwitrim/assets/urimalsaem_nouns.txt.gz (약 1.6MB)
+# → kiwitrim/assets/urimalsaem_nouns.json (개수·자산 sha256·원본 ZIP sha256)
 ```
+
+같은 ZIP이면 **같은 바이트**가 나옵니다(gzip mtime 0, LF, 고정 파일명).
+원본 ZIP을 고정하려면 `--expect-sha256 <64자리>`를 붙이세요(다르면 실패).
 
 `build.ps1`이 `--add-data`로 이 파일을 exe에 넣습니다(빠지면 경고).
 출처·라이선스 표기는 `kiwitrim/assets/NOTICE_urimalsaem.txt`에 함께 커밋합니다.

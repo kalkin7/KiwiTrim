@@ -96,8 +96,12 @@
 | I12 | 용어집·일반어 사전은 **판정 근거로만** 쓰고 Kiwi 사전에 주입하지 않는다 | 주입하면 역방향 판정이 흔들린다(실측: 9.7만 단어 → 71건 변화·다수 오탐, 붙임→띄움 9건) | `GlueEngine.set_glossary`/`set_lexicon` → `CorpusIndex.evidence` |
 | I13 | 코퍼스 인덱스는 **접두 + 단어-끝** 카운트를 함께 유지한다 | 정확 일치만 세면 조사 결합형 고유어를 놓친다(실측: `암흑마교` 원문 26회 → 정확 일치 0회) | `index_texts`의 `words`/`exact`/`final` |
 | I14 | **일반어는 사전, 고유어는 용어집** | `협정서` 같은 일반어를 고유어 용어집에 쌓으면 분류가 무너진다 | `harvest_terms(general_words=...)`, `_record_glossary` 필터, `glossary.prune_glossary` |
-| I15 | 용어집은 **프로그램 폴더 + 시리즈별 파일** | 한 파일에 모으면 서로 다른 소설의 고유어가 섞여 분류가 무너진다. 공용 계층은 두지 않는다(일반어는 사전 담당) | `glossary.series_path`, `program_dir`, `legacy_path`(읽기 전용) |
+| I15 | 용어집은 **프로그램 폴더 + 시리즈별 파일** | 한 파일에 모으면 서로 다른 소설의 고유어가 섞여 분류가 무너진다. 공용 계층은 두지 않는다(일반어는 사전 담당) | `glossary.series_path`, `series_key`(이름+범위·폴더 해시), `legacy_path`(읽기 전용) |
 | I16 | 시리즈 범위는 **폴더 단위**이며 하위 포함 여부를 옵션으로 받는다 | 하위 폴더로 나뉜 시리즈는 근거가 얇아진다 | `corpus_for(folder, recursive=...)`, 캐시 키 `(folder, recursive)` |
+| I17 | 저장 경로는 **실행 전에** 정규화해 충돌을 검사한다 | 서로 다른 입력이 같은 경로를 쓰면 한 파일이 조용히 사라진다 | `cleaner.plan_destinations`, `existing_destinations`, UI 확인 대화상자 |
+| I18 | **손실 디코드**된 텍스트로 원본을 덮어쓰지 않는다 | U+FFFD 치환본을 저장하면 원본 복구가 불가능하다 | `process_file`의 `decode_lossy and in_place` 거부, `save_payload(lossy=...)` |
+| I19 | 용어집 변경은 **텍스트 저장 성공 후**에만 반영한다 | 미리보기·실패한 저장이 학습 결과를 바꾸면 사용자가 신뢰할 수 없다 | `GlossaryStaging`, `_write_and_commit` |
+| I20 | 용어집 RMW는 **고유 임시 파일 + 파일 잠금** | 두 인스턴스가 동시에 갱신하면 한쪽 단어가 사라진다 | `storage.atomic_write_bytes`(mkstemp), `storage.FileLock` |
 
 ## 5. 스레딩 / 성능
 

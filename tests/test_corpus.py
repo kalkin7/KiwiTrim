@@ -239,6 +239,39 @@ def test_record_form_strips_trailing_particle() -> None:
     assert engine.take_learned_words() == ["경공술"]  # 용어집에는 표제형으로
 
 
+def test_candidate_requires_contiguous_junction() -> None:
+    """줄 안쪽 공백을 건너뛰어 만든 후보로는 붙이지 않는다(근거와 결과 불일치 방지)."""
+    tokens = {
+        "겨울": [("겨울", "NNG")],
+        "바": [("바", "NNG")],
+        "람": [("람", "NNG")],
+    }
+    engine = _engine(tokens, {"겨울바람": 5})
+
+    joined, flags = engine.glue(["겨울 바", "람"])
+
+    assert flags == (True,)
+    assert joined == "겨울 바 람"
+
+
+def test_hardwrap_edges_are_not_independent_word_evidence(tmp_path: Path) -> None:
+    """하드랩으로 끊긴 줄 끝/줄 머리 조각은 독립 단어·단어끝 근거로 세지 않는다."""
+    folder = tmp_path / "book"
+    folder.mkdir()
+    (folder / "01권.txt").write_text(
+        "머리 천마\n신교 무공을 익혔다.\n끝 문장이다\n", encoding="utf-8"
+    )
+
+    index = index_texts(sibling_texts(folder))
+
+    assert index.exact["천마"] == 0  # 줄 끝 조각을 독립 단어로 세지 않는다
+    assert index.final["천마"] == 0  # 단어 끝도 확인되지 않았다
+    assert index.exact["신교"] == 0  # 앞 줄에서 이어진 조각
+    assert index.final["신교"] == 1  # 오른쪽은 공백으로 확정됨
+    assert index.final["문장이다"] == 1
+    assert index.count("천마") == 1  # 접두 근거는 그대로 유지한다
+
+
 def test_join_parts_rebuilds_with_flags() -> None:
     assert join_parts(["가", "나", "다"], (True, False)) == "가 나다"
     assert join_parts(["가", "나"], (False,)) == "가나"

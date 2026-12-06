@@ -19,9 +19,13 @@ if str(ROOT) not in sys.path:
 from kiwitrim.core.cleaner import (
     OUTPUT_OVERWRITE,
     CleanOptions,
+    DestinationError,
     clean_text,
+    existing_destinations,
+    plan_destinations,
     process_file,
     resolve_out_path,
+    save_payload,
 )
 from kiwitrim.core.encoding import (
     CRLF,
@@ -33,7 +37,13 @@ from kiwitrim.core.encoding import (
 )
 from kiwitrim.core.glue import GlueEngine, GlueMode
 from kiwitrim.core.segment import Mode, SegmentOptions, can_join, detect_mode, segment
-from kiwitrim.core.storage import list_backups, make_backup, restore_backup
+from kiwitrim.core.storage import (
+    FileLock,
+    StorageError,
+    list_backups,
+    make_backup,
+    restore_backup,
+)
 
 SAMPLE = ROOT / "00_구출대_변환전.txt"
 LEGACY_SCRIPT = ROOT / "kiwi_txt_cleaner.py"
@@ -149,6 +159,139 @@ def test_resolve_out_path_modes() -> None:
     assert resolve_out_path(src, CleanOptions(output_mode=OUTPUT_OVERWRITE)) == src
 
 
+# ------------------------------------------------------- 저장 경로 안전(사고 방지)
+def _error_of(exc_type, func) -> str:
+    """pytest 없이도 돌도록 예외 메시지를 꺼내는 도우미."""
+    try:
+        func()
+    except exc_type as exc:
+        return str(exc)
+    raise AssertionError(f"{exc_type.__name__}가 발생하지 않았습니다")
+
+
+def test_plan_destinations_rejects_output_that_is_another_input(
+    tmp_path: Path,
+) -> None:
+    """A.txt의 정리본 이름이 B.txt(다른 입력)면 실행 전에 막는다."""
+    first = tmp_path / "01권.txt"
+    second = tmp_path / "01권-cleaned.txt"
+    first.write_text("가\n", encoding="utf-8")
+    second.write_text("나\n", encoding="utf-8")
+
+    message = _error_of(
+        DestinationError, lambda: plan_destinations([first, second], CleanOptions())
+    )
+    assert "다른 입력 파일" in message
+
+
+def test_plan_destinations_rejects_duplicate_destinations(tmp_path: Path) -> None:
+    """서로 다른 폴더의 같은 이름 파일이 한 저장 폴더로 몰리면 막는다."""
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    one = tmp_path / "A" / "01권.txt"
+    two = tmp_path / "B" / "01권.txt"
+    for path in (one, two):
+        path.parent.mkdir(parents=True)
+        path.write_text("가\n", encoding="utf-8")
+    opts = CleanOptions(output_mode="custom_dir", out_dir=str(out_dir))
+
+    message = _error_of(
+        DestinationError, lambda: plan_destinations([one, two], opts)
+    )
+    assert "저장 경로가 같습니다" in message
+
+
+def test_plan_destinations_rejects_empty_suffix(tmp_path: Path) -> None:
+    """접미사가 비면 원본을 덮어쓰게 되므로 막는다."""
+    src = tmp_path / "01권.txt"
+    src.write_text("가\n", encoding="utf-8")
+
+    message = _error_of(
+        DestinationError,
+        lambda: plan_destinations([src], CleanOptions(suffix="")),
+    )
+    assert "원본과 같습니다" in message
+
+
+def test_plan_destinations_existing_needs_permission(tmp_path: Path) -> None:
+    """이미 있는 정리본은 명시적 허용(allow_existing)이 있어야 진행한다."""
+    src = tmp_path / "01권.txt"
+    src.write_text("가\n", encoding="utf-8")
+    (tmp_path / "01권-cleaned.txt").write_text("예전 결과\n", encoding="utf-8")
+
+    _error_of(DestinationError, lambda: plan_destinations([src], CleanOptions()))
+    assert existing_destinations([src], CleanOptions()) == [tmp_path / "01권-cleaned.txt"]
+    planned = plan_destinations([src], CleanOptions(), allow_existing=True)
+    assert planned[0].out_path.name == "01권-cleaned.txt"
+
+
+def test_save_payload_rejects_stale_preview(tmp_path: Path) -> None:
+    """미리보기 이후 원본이 바뀌었으면 저장하지 않는다."""
+    src = tmp_path / "01권.txt"
+    src.write_text("가\n", encoding="utf-8")
+    opts = CleanOptions(output_mode=OUTPUT_OVERWRITE)
+    stamp = (src.stat().st_size, src.stat().st_mtime_ns)
+    src.write_text("가나\n", encoding="utf-8")
+
+    message = _error_of(
+        StorageError,
+        lambda: save_payload(src, b"new", opts, stamp=stamp),
+    )
+    assert "바뀌었" in message
+    assert src.read_text(encoding="utf-8") == "가나\n"
+
+
+def test_save_payload_does_not_overwrite_existing_by_default(tmp_path: Path) -> None:
+    src = tmp_path / "01권.txt"
+    src.write_text("가\n", encoding="utf-8")
+    target = tmp_path / "01권-cleaned.txt"
+    target.write_text("예전\n", encoding="utf-8")
+
+    _error_of(StorageError, lambda: save_payload(src, b"new", CleanOptions()))
+    assert target.read_text(encoding="utf-8") == "예전\n"
+
+
+def test_lossy_source_is_not_overwritten_in_place(tmp_path: Path) -> None:
+    """손실 있는 디코드(깨진 바이트)는 원본 덮어쓰기를 거부한다."""
+    src = tmp_path / "broken.txt"
+    src.write_bytes(b"\xff\xfe\n")
+    opts = CleanOptions(output_mode=OUTPUT_OVERWRITE)
+
+    result = process_file(src, opts, _engine())
+
+    assert result.status == "error"
+    assert src.read_bytes() == b"\xff\xfe\n"  # 원본 그대로
+
+
+def test_lossy_source_still_writes_a_new_file(tmp_path: Path) -> None:
+    """원본을 건드리지 않는 출력이면 손실 경고만 달고 진행한다."""
+    src = tmp_path / "broken.txt"
+    src.write_bytes(b"\xff\xfe\n")
+
+    result = process_file(src, CleanOptions(), _engine())
+
+    assert result.status == "ok"
+    assert result.lossy is True
+    assert (tmp_path / "broken-cleaned.txt").exists()
+
+
+def test_blank_zero_keeps_paragraph_boundary(tmp_path: Path) -> None:
+    """빈 줄 0으로 두 번 돌려도 문단이 합쳐지지 않는다(멱등성)."""
+    text = "  첫 문단입니다.\n  둘째 문단입니다.\n"
+    opts = CleanOptions(
+        mode=Mode.LAYOUT.value,
+        glue_mode=GlueMode.SPACE.value,
+        paragraph_blank=0,
+    )
+    engine = _engine()
+
+    first = clean_text(text, opts, engine).text
+    second = clean_text(first, opts, engine).text
+
+    assert first == second
+    assert first.count("\n") == 2
+
+
 # ------------------------------------------------------------------- storage
 def test_backup_rotation_and_restore() -> None:
     with tempfile.TemporaryDirectory() as tmp:
@@ -163,6 +306,41 @@ def test_backup_rotation_and_restore() -> None:
         restore_backup(first, target)
         assert target.read_text(encoding="utf-8") == "v1"
         assert (Path(tmp) / "a.txt.before-restore").exists()
+
+
+def test_atomic_write_leaves_no_temporaries(tmp_path: Path) -> None:
+    """고유한 임시 파일을 쓰고, 남기지 않는다(동시 실행 간섭 방지)."""
+    from kiwitrim.core.storage import atomic_write_text
+
+    target = tmp_path / "glossary.txt"
+    atomic_write_text(target, "가\n")
+
+    assert target.read_text(encoding="utf-8") == "가\n"
+    assert [path.name for path in tmp_path.iterdir()] == ["glossary.txt"]
+
+
+def test_file_lock_times_out(tmp_path: Path) -> None:
+    """잠금을 못 잡으면 무한 대기 대신 오류로 끝난다(시간 제한)."""
+    import threading
+
+    target = tmp_path / "glossary.txt"
+    target.write_text("가\n", encoding="utf-8")
+    held = threading.Event()
+    release = threading.Event()
+
+    def hold() -> None:
+        with FileLock(target, timeout=2.0):
+            held.set()
+            release.wait(5.0)
+
+    worker = threading.Thread(target=hold, daemon=True)
+    worker.start()
+    try:
+        assert held.wait(5.0)
+        _error_of(StorageError, lambda: FileLock(target, timeout=0.2).__enter__())
+    finally:
+        release.set()
+        worker.join(5.0)
 
 
 # -------------------------------------------------------------------- golden

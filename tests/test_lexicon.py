@@ -202,6 +202,45 @@ def test_bundled_asset_ships_with_app() -> None:
     assert len(words) > 100_000
 
 
+def test_corrupt_archive_reports_damage(tmp_path: Path) -> None:
+    """깨진 gzip은 예외를 내지 않고 '손상'으로 보고한다(기동 중단 금지)."""
+    lexicon.clear_cache()
+    archive = tmp_path / "nouns.txt.gz"
+    archive.write_bytes(b"\x1f\x8b\x08\x00broken-not-really-gzip")
+
+    words, source = lexicon.load_available("", bundled=archive)
+
+    assert words == frozenset()
+    assert source == "포함된 사전 손상"
+
+
+def test_bundled_count_uses_metadata_without_decoding(tmp_path: Path) -> None:
+    """UI 상태 표시는 사전을 펼치지 않고 개수만 읽는다."""
+    import json
+
+    archive = tmp_path / "nouns.txt.gz"
+    archive.write_bytes(b"")
+    (tmp_path / lexicon.BUNDLE_META).write_text(
+        json.dumps({"words": 442436, "sha256": "0" * 64}), encoding="utf-8"
+    )
+
+    assert lexicon.bundled_count(archive) == 442436
+    assert lexicon.describe_available("", bundled=archive) == ("포함된 사전", 442436)
+
+
+def test_archive_words_are_cached(tmp_path: Path) -> None:
+    lexicon.clear_cache()
+    archive = tmp_path / "nouns.txt.gz"
+    with gzip.open(archive, "wt", encoding="utf-8") as handle:
+        handle.write("협정서\n천마신교\n")
+
+    first, _ = lexicon.load_available("", bundled=archive)
+    second, _ = lexicon.load_available("", bundled=archive)
+
+    assert first == frozenset({"협정서", "천마신교"})
+    assert first is second
+
+
 def test_process_file_auto_detects_default_noun_list(tmp_path: Path, monkeypatch) -> None:
     """설정 경로가 비어 있어도 기본 위치에 명사 목록이 있으면 자동으로 쓴다."""
     from kiwitrim.core import lexicon as lexicon_mod
@@ -260,22 +299,18 @@ def test_harvest_skips_general_words() -> None:
     assert set(filtered) == {"천마신교"}
 
 
-def test_record_glossary_filters_general_words(monkeypatch, tmp_path: Path) -> None:
-    """보정으로 학습된 단어도 일반어면 용어집에 쓰지 않는다."""
+def test_record_glossary_filters_general_words(tmp_path: Path) -> None:
+    """보정으로 학습된 단어도 일반어면 용어집에 쓰지 않고, 저장 전에는 디스크를 건드리지 않는다."""
     from kiwitrim.core import cleaner
 
     engine = GlueEngine()
     engine.set_lexicon({"협정서"})
     engine._learned.update({"협정서", "천마신교"})
-    recorded: list[list[str]] = []
+    series = tmp_path / "series.txt"
+    staged = cleaner.GlossaryStaging()
 
-    def fake_merge(words, path=None, tag="NNG"):
-        captured = list(words)
-        recorded.append(captured)
-        return len(captured), len(captured)
+    learned = cleaner._record_glossary(engine, series, staged)
 
-    monkeypatch.setattr(cleaner, "merge_glossary", fake_merge)
-
-    cleaner._record_glossary(engine, tmp_path / "series.txt")
-
-    assert recorded == [["천마신교"]]
+    assert learned == ["천마신교"]
+    assert staged.words_for(series) == {"천마신교"}
+    assert not series.exists()  # 미리보기 단계에서는 저장하지 않는다

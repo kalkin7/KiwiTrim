@@ -8,6 +8,8 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -78,9 +80,43 @@ def test_series_path_uses_scope_key(tmp_path: Path, monkeypatch) -> None:
     by_file = glossary.series_path(file, "file")
     by_folder = glossary.series_path(file, "folder")
 
-    assert by_file.name == "01권.txt"
-    assert by_folder.name == "어둠의검-김작가.txt"
+    assert by_file.name.startswith("01권-") and by_file.suffix == ".txt"
+    assert by_folder.name.startswith("어둠의검-김작가-")
     assert by_file.parent == tmp_path / "home" / glossary.SERIES_DIR_NAME
+
+
+def test_series_keys_separate_same_named_folders(tmp_path: Path, monkeypatch) -> None:
+    """이름이 같은 다른 폴더·파일이 같은 용어집을 공유하면 안 된다."""
+    from kiwitrim.core import glossary
+
+    monkeypatch.setenv("KIWITRIM_HOME", str(tmp_path / "home"))
+    first = tmp_path / "A" / "1권"
+    second = tmp_path / "B" / "1권"
+    for folder in (first, second):
+        folder.mkdir(parents=True)
+    one = first / "01권.txt"
+    two = second / "01권.txt"
+    one.write_text("가\n", encoding="utf-8")
+    two.write_text("나\n", encoding="utf-8")
+
+    assert glossary.series_path(one, "file") != glossary.series_path(two, "file")
+    assert glossary.series_path(one, "folder") != glossary.series_path(two, "folder")
+
+
+def test_series_scope_changes_key(tmp_path: Path, monkeypatch) -> None:
+    """범위가 다르면 근거 범위가 다르므로 용어집도 따로 둔다."""
+    from kiwitrim.core import glossary
+
+    monkeypatch.setenv("KIWITRIM_HOME", str(tmp_path / "home"))
+    src = tmp_path / "book" / "01권.txt"
+    src.parent.mkdir(parents=True)
+    src.write_text("가\n", encoding="utf-8")
+
+    keys = {
+        glossary.series_path(src, scope).name
+        for scope in ("file", "folder", "recursive")
+    }
+    assert len(keys) == 3
 
 
 def test_merge_and_read_roundtrip(tmp_path: Path) -> None:
@@ -126,19 +162,61 @@ def test_default_path_prefers_program_dir(tmp_path: Path, monkeypatch) -> None:
     assert glossary.default_path() == program / glossary.GLOSSARY_NAME
 
 
-def test_default_path_falls_back_when_read_only(tmp_path: Path, monkeypatch) -> None:
-    """프로그램 폴더에 쓸 수 없으면 설정 폴더를 쓴다."""
+def test_default_path_stays_in_program_dir(tmp_path: Path, monkeypatch) -> None:
+    """쓸 수 없는 폴더라도 %APPDATA%로 **조용히** 옮기지 않는다(사용자 계약)."""
     from kiwitrim.core import glossary
 
-    readonly = tmp_path / "readonly"
-    readonly.mkdir()
-    home = tmp_path / "home"
+    program = tmp_path / "readonly"
+    program.mkdir()
     monkeypatch.delenv("KIWITRIM_HOME", raising=False)
-    monkeypatch.setattr(glossary, "program_dir", lambda: readonly)
-    monkeypatch.setattr(glossary, "_is_writable", lambda _folder: False)
-    monkeypatch.setattr(glossary, "config_dir", lambda: home)
+    monkeypatch.setattr(glossary, "program_dir", lambda: program)
 
-    assert glossary.default_path() == home / glossary.GLOSSARY_NAME
+    assert glossary.default_path() == program / glossary.GLOSSARY_NAME
+    assert glossary.series_dir() == program / glossary.SERIES_DIR_NAME
+
+
+def test_write_glossary_reports_failure(tmp_path: Path, monkeypatch) -> None:
+    """저장 실패를 조용히 삼키지 않는다(사용자에게 알려야 한다)."""
+    from kiwitrim.core import glossary
+
+    def boom(_path, _text) -> None:
+        raise OSError("액세스 거부")
+
+    monkeypatch.setattr(glossary, "atomic_write_text", boom)
+
+    with pytest.raises(glossary.GlossaryError):
+        glossary.write_glossary({"마공": "NNG"}, tmp_path / "glossary.txt")
+
+
+def test_merge_keeps_both_when_two_threads_write(tmp_path: Path) -> None:
+    """동시 갱신에서 한쪽 단어가 사라지지 않는다(읽기-수정-쓰기 직렬화)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    path = tmp_path / "glossary.txt"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [
+            pool.submit(merge_glossary, [word], path)
+            for word in ("천마신교", "암흑마교")
+        ]
+        for future in futures:
+            future.result()
+
+    assert set(read_glossary(path)) == {"천마신교", "암흑마교"}
+
+
+def test_engine_reloads_when_series_changes(tmp_path: Path) -> None:
+    """다른 시리즈로 넘어가면 이전 용어집이 남지 않는다."""
+    first = tmp_path / "a.txt"
+    second = tmp_path / "b.txt"
+    write_glossary({"천마신교": "NNG"}, first)
+    write_glossary({"암흑마교": "NNG"}, second)
+    engine = GlueEngine()
+
+    assert engine.load_glossary(first) == 1
+    assert engine._evidence == frozenset({"천마신교"})
+
+    assert engine.load_glossary(second) == 1
+    assert engine._evidence == frozenset({"암흑마교"})
 
 
 def test_migrate_legacy_copies_old_glossary(tmp_path: Path, monkeypatch) -> None:
