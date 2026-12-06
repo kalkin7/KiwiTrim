@@ -125,6 +125,17 @@ def _state(info: object) -> tuple[int, int, int, int]:
     )
 
 
+def _hash_stream(handle: int) -> str:
+    """열린 핸들 전체를 해시한다."""
+    digest = hashlib.sha256()
+    while True:
+        chunk = os.read(handle, 1 << 20)
+        if not chunk:
+            break
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
 def sha256_stable(path: Path, identity: tuple[int, int] | None = None) -> str:
     """한 핸들로 해시하고, **읽는 동안** 파일이 바뀌지 않았는지 확인한다.
 
@@ -139,12 +150,15 @@ def sha256_stable(path: Path, identity: tuple[int, int] | None = None) -> str:
         before = os.fstat(handle)
         if identity is not None and (before.st_dev, before.st_ino) != identity:
             raise StorageError("대상 파일이 확인 이후에 바뀌었습니다. 저장하지 않았습니다.")
-        digest = hashlib.sha256()
-        while True:
-            chunk = os.read(handle, 1 << 20)
-            if not chunk:
-                break
-            digest.update(chunk)
+        # 같은 핸들로 **두 번** 해시한다. 크기·수정시각을 되돌리는 편집이라도
+        # 해시 중에 내용이 바뀌면 두 결과가 달라진다.
+        first = _hash_stream(handle)
+        os.lseek(handle, 0, os.SEEK_SET)
+        second = _hash_stream(handle)
+        if first != second:
+            raise StorageError(
+                "저장 대상 내용이 확인 중에 바뀌었습니다. 저장하지 않았습니다."
+            )
         after = os.fstat(handle)
         if (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
             raise StorageError(
@@ -162,7 +176,7 @@ def sha256_stable(path: Path, identity: tuple[int, int] | None = None) -> str:
             raise StorageError(
                 "저장 대상이 확인 중에 바뀌었습니다. 저장하지 않았습니다."
             )
-        return digest.hexdigest()
+        return second
     except OSError as exc:
         raise StorageError(f"{path.name} 확인 실패: {exc.strerror or exc}") from exc
     finally:
