@@ -24,6 +24,8 @@ kiwitrim_selftest.json
 glossary.txt
 glossary/
 urimalsaem_nouns.txt
+/urimalsaem_nouns.txt.gz
+/urimalsaem_nouns.json
 
 # 편집기/OS
 .vscode/

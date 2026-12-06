@@ -1,9 +1,9 @@
 # KiwiTrim 빌드 스크립트
 #
-#   .\kiwitrim\build.ps1                       # full: Kiwi 모델 포함 단일 exe (약 100MB)
-#   .\kiwitrim\build.ps1 -Profile slim          # slim: 엔진 미포함 (약 13MB, 첫 실행 시 설치)
-#   .\kiwitrim\build.ps1 -Mode onedir           # 폴더형 (빠른 시작)
-#   .\kiwitrim\build.ps1 -Clean                 # 빌드 캐시 삭제 후 새로 빌드
+#   .\kiwitrim\build.ps1                       # slim onefile: 사전·엔진 미포함, 첫 실행에 내려받기 (약 10MB)
+#   .\kiwitrim\build.ps1 -Variant full         # full onefile: Kiwi 모델 포함 오프라인용 (약 100MB)
+#   .\kiwitrim\build.ps1 -Mode onedir          # 폴더형 (빠른 시작, 확인용)
+#   .\kiwitrim\build.ps1 -Clean                # 빌드 캐시 삭제 후 새로 빌드
 #
 # 주의: --collect-all kiwipiepy 를 쓰면 kiwipiepy.transformers_addon 이
 #       transformers/torch/onnxruntime 까지 끌어와 exe가 3.6GB가 된다.
@@ -15,7 +15,7 @@ param(
     [string]$Mode = 'onefile',
     [Alias('Profile')]
     [ValidateSet('full', 'slim')]
-    [string]$Variant = 'full',
+    [string]$Variant = 'slim',
     [switch]$Clean,
     [switch]$NoSplash
 )
@@ -29,6 +29,7 @@ $assets      = Join-Path $scriptDir 'assets'
 $icon        = Join-Path $assets 'kiwitrim.ico'
 $splash      = Join-Path $assets 'splash.png'
 $lexicon     = Join-Path $assets 'urimalsaem_nouns.txt.gz'
+$lexiconMeta = Join-Path $assets 'urimalsaem_nouns.json'
 $notice      = Join-Path $assets 'NOTICE_urimalsaem.txt'
 $distDir     = Join-Path $root 'dist'
 $workDir     = Join-Path $root 'build\kiwitrim'
@@ -69,7 +70,9 @@ $pyiArgs = @(
     '--specpath', $specDir
     '--paths', $root
     '--icon', $icon
-    '--add-data', "$assets;kiwitrim/assets"
+    '--add-data', "$icon;kiwitrim/assets"
+    '--add-data', "$splash;kiwitrim/assets"
+    '--add-data', "$notice;kiwitrim/assets"
     '--noconsole'
     # 무거운 선택적 의존성 차단 (kiwipiepy의 transformers 통합이 끌어오는 것들)
     '--exclude-module', 'transformers'
@@ -97,10 +100,14 @@ if ($Variant -eq 'slim') {
         '--exclude-module', '_kiwipiepy'
         '--exclude-module', 'numpy'
     )
-    Write-Host "프로파일: slim (Kiwi 엔진 미포함, 첫 실행 시 설치)" -ForegroundColor Yellow
+    Write-Host "프로파일: slim (Kiwi 엔진·사전 미포함, 첫 실행 시 내려받기)" -ForegroundColor Yellow
 } else {
     $pyiArgs += @('--collect-all', 'kiwipiepy_model')
-    Write-Host "프로파일: full (Kiwi 엔진 포함)" -ForegroundColor Cyan
+    $pyiArgs += @(
+        '--add-data', "$lexicon;kiwitrim/assets"
+        '--add-data', "$lexiconMeta;kiwitrim/assets"
+    )
+    Write-Host "프로파일: full (Kiwi 엔진·사전 포함, 오프라인용)" -ForegroundColor Cyan
 }
 
 if ($Mode -eq 'onefile') {
@@ -139,6 +146,12 @@ if ($Variant -eq 'full' -and $Mode -eq 'onedir') {
     $assetRoot = Join-Path $distDir (Join-Path $exeName '_internal\kiwitrim\assets')
     if (-not (Test-Path (Join-Path $assetRoot 'urimalsaem_nouns.txt.gz'))) {
         throw "onedir 결과물에 일반어 사전이 없습니다: $assetRoot"
+    }
+}
+if ($Variant -eq 'slim' -and $Mode -eq 'onedir') {
+    $assetRoot = Join-Path $distDir (Join-Path $exeName '_internal\kiwitrim\assets')
+    if (Test-Path (Join-Path $assetRoot 'urimalsaem_nouns.txt.gz')) {
+        throw "slim 결과물에 일반어 사전이 들어갔습니다(첫 실행 다운로드로 바뀌어야 함): $assetRoot"
     }
 }
 $sizeMb = [math]::Round((Get-Item $target).Length / 1MB, 1)

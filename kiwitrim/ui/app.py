@@ -23,6 +23,7 @@ from ..core.cleaner import (
     resolve_out_path,
     save_payload,
 )
+from ..core.download import DownloadError
 from ..core.glossary import (
     GlossaryError,
     import_series_glossary,
@@ -31,9 +32,18 @@ from ..core.glossary import (
     series_path,
 )
 from ..core.glue import GlueEngine, GlueMode
-from ..core.runtime import RuntimeInfo, activate, describe_resolution, resolve
+from ..core.lexicon import bundled_path as bundled_asset_path
+from ..core.lexicon import ensure_asset, installed_asset_path
+from ..core.runtime import (
+    RuntimeInfo,
+    activate,
+    describe_resolution,
+    ensure_engine,
+    resolve,
+)
 from ..core.settings import AppSettings, settings_path
 from ..core.storage import StorageError, file_identity, list_backups
+from .download_dialog import DownloadDialog
 from .filelist import FileList
 from .info import BackupDialog, InfoDialog
 from .options import OptionsPanel
@@ -106,6 +116,7 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(80, self._poll_events)
         self.after(200, self._close_splash)
+        self.after(600, self._maybe_first_run)
         self.status_var.set(
             "파일을 추가하고 [정리 실행]을 누르세요. txt 파일을 끌어다 놓아도 됩니다."
         )
@@ -129,6 +140,7 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
         tools.add_command(label="중지", command=self._cancel_run)
         tools.add_separator()
         tools.add_command(label="백업에서 복원…", command=self._restore_backup)
+        tools.add_command(label="일반어 사전 내려받기…", command=self._download_lexicon)
         tools.add_command(
             label="이전 시리즈 용어집 가져오기…", command=self._import_series_glossary
         )
@@ -700,6 +712,111 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
     def _after_restore(self) -> None:
         self.status_var.set(
             "백업에서 복원했습니다. 목록에서 지우고 다시 추가하면 최신 상태로 계산됩니다."
+        )
+
+    # --------------------------------------------------- 첫 실행(사전·엔진)
+    def _needs_download(self) -> tuple[bool, bool]:
+        """(사전 필요 여부, 엔진 필요 여부).
+
+        개발 실행·full 빌드는 사전이 exe/저장소에 들어 있으므로 내려받지 않는다.
+        """
+        need_asset = installed_asset_path() is None and not bundled_asset_path().is_file()
+        return need_asset, self.runtime is None
+
+    def _maybe_first_run(self) -> None:
+        """처음 실행할 때 사전·엔진이 없으면 **한 번** 묻고 내려받는다."""
+        need_asset, need_engine = self._needs_download()
+        if not (need_asset or need_engine):
+            return
+        if self.settings.first_run_done:
+            return
+        lines = []
+        if need_asset:
+            lines.append("· 일반어 사전(약 1.6MB)")
+        if need_engine:
+            lines.append("· Kiwi 엔진(약 95MB, 처음 한 번만)")
+        if not messagebox.askyesno(
+            "처음 실행 준비",
+            "뷰어 폴더에 필요한 파일이 없습니다. 지금 내려받을까요?\n\n"
+            + "\n".join(lines)
+            + "\n\n나중에 [도구] 메뉴에서 다시 받을 수 있습니다.",
+            parent=self,
+        ):
+            self.settings.first_run_done = True
+            self.settings.save()
+            self.status_var.set(
+                "사전·엔진 없이 시작합니다. [도구]에서 나중에 내려받을 수 있습니다."
+            )
+            return
+        self._run_first_download(need_asset, need_engine)
+
+    def _run_first_download(self, need_asset: bool, need_engine: bool) -> None:
+        """사전 → 엔진 순서로 내려받는다(한 대화상자에서 진행률을 보여 준다)."""
+
+        def task(progress, cancelled) -> tuple[bool, str]:
+            notes: list[str] = []
+            if need_asset:
+                progress("일반어 사전 준비 중…", 0.0)
+                ensure_asset(progress=progress, cancelled=cancelled)
+                notes.append("사전 설치 완료")
+            if need_engine:
+                progress("Kiwi 엔진 준비 중…", 0.0)
+                info, error = ensure_engine(progress=progress)
+                if info is None:
+                    raise DownloadError(error or "Kiwi 엔진을 설치하지 못했습니다.")
+                notes.append("엔진 설치 완료")
+            return True, " · ".join(notes)
+
+        DownloadDialog(
+            self,
+            title="처음 실행 준비",
+            message="필요한 파일을 내려받아 이 폴더에 설치합니다.",
+            task=task,
+            on_done=self._after_first_download,
+        )
+
+    def _after_first_download(self, ok: bool) -> None:
+        self.settings.first_run_done = True
+        self.settings.save()
+        if ok:
+            self._activate_runtime()
+            self._sync_engine_mode()
+            self.options._refresh_lexicon_status(self.settings.lexicon_path)
+            self.status_var.set("처음 실행 준비 완료 — 이제 파일을 추가해 정리할 수 있습니다.")
+        else:
+            self.status_var.set(
+                "내려받기를 마치지 못했습니다. [도구] 메뉴에서 다시 시도할 수 있습니다."
+            )
+
+    def _download_lexicon(self) -> None:
+        """일반어 사전만 따로 내려받는다(이미 있으면 덮어쓰지 않는다)."""
+        if self._busy:
+            messagebox.showinfo(
+                "일반어 사전", "진행 중인 작업이 끝난 뒤에 시도해 주세요.", parent=self
+            )
+            return
+        if installed_asset_path() is not None and not messagebox.askyesno(
+            "일반어 사전",
+            "이미 사전이 설치되어 있습니다. 그래도 다시 내려받을까요?",
+            parent=self,
+        ):
+            return
+
+        def task(progress, cancelled) -> tuple[bool, str]:
+            ensure_asset(progress=progress, cancelled=cancelled)
+            return True, "일반어 사전 설치 완료"
+
+        def done(ok: bool) -> None:
+            if ok:
+                self.options._refresh_lexicon_status(self.settings.lexicon_path)
+                self.status_var.set("일반어 사전을 설치했습니다.")
+
+        DownloadDialog(
+            self,
+            title="일반어 사전",
+            message="우리말샘 명사 사전(약 1.6MB)을 내려받아 이 폴더에 설치합니다.",
+            task=task,
+            on_done=done,
         )
 
     def _import_series_glossary(self) -> None:

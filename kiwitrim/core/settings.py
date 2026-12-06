@@ -130,6 +130,8 @@ class AppSettings:
     highlight_junctions: bool = True
     window_geometry: str = ""
     last_dir: str = ""
+    # 첫 실행 다운로드(사전·엔진)를 한 번 물어본 뒤 다시 묻지 않는다
+    first_run_done: bool = False
 
     def __post_init__(self) -> None:
         # 모르는 키(다른 버전이 쓴 값)를 보존하기 위한 자리. dataclass 필드가 아니다.

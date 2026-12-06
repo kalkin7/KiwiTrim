@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 import re
 import sys
 import zipfile
@@ -20,11 +21,22 @@ import zlib
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
+from .download import DownloadError, download_file
 from .storage import atomic_write_text
 
 LEXICON_NAME = "urimalsaem_nouns.txt"
 BUNDLE_NAME = "urimalsaem_nouns.txt.gz"
 BUNDLE_META = "urimalsaem_nouns.json"
+
+# 첫 실행에 내려받는 배포 위치: GitHub 릴리스 자산(항상 최신을 가리키는 고정 URL)
+GITHUB_REPO = "kalkin7/KiwiTrim"
+DEFAULT_ASSET_URL = (
+    f"https://github.com/{GITHUB_REPO}/releases/latest/download/{BUNDLE_NAME}"
+)
+# 릴리스 자산의 고정 sha256. 자산을 새로 올리면 이 값도 함께 갱신한다.
+DEFAULT_ASSET_SHA256 = (
+    "1dcf56fc797c1aa89527a4366b860077c1d9ba1264caf8e810c6b452c49278b7"
+)
 
 _ITEM = re.compile(r"<item>(.*?)</item>", re.DOTALL)
 _WORDINFO = re.compile(r"<wordInfo>(.*?)</wordInfo>", re.DOTALL)
@@ -49,6 +61,7 @@ def bundled_path() -> Path:
 
     개발 실행: `kiwitrim/assets/`, exe 실행: `_MEIPASS/kiwitrim/assets/`
     (`build.ps1`의 `--add-data "$assets;kiwitrim/assets"` 결과).
+    slim 빌드에는 이 파일이 없고, 대신 첫 실행에 내려받아 `program_asset_path()`에 둔다.
     """
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
@@ -57,6 +70,75 @@ def bundled_path() -> Path:
             return frozen
         return Path(meipass) / "assets" / BUNDLE_NAME
     return Path(__file__).resolve().parent.parent / "assets" / BUNDLE_NAME
+
+
+def asset_url() -> str:
+    """사전을 내려받을 URL. `KIWITRIM_LEXICON_URL`로 바꿀 수 있다(테스트·미러용)."""
+    override = os.environ.get("KIWITRIM_LEXICON_URL", "").strip()
+    return override or DEFAULT_ASSET_URL
+
+
+def asset_sha256() -> str:
+    """기대하는 사전 자산의 sha256. `KIWITRIM_LEXICON_SHA256`로 바꿀 수 있다."""
+    override = os.environ.get("KIWITRIM_LEXICON_SHA256", "").strip().lower()
+    return override or DEFAULT_ASSET_SHA256
+
+
+def program_asset_path() -> Path:
+    """프로그램(exe) 옆에 설치되는 사전 경로 — 첫 실행 다운로드의 기본 위치."""
+    from .glossary import program_dir
+
+    return program_dir() / BUNDLE_NAME
+
+
+def user_asset_path() -> Path:
+    """프로그램 폴더에 쓸 수 없을 때의 사전 경로(설정 폴더)."""
+    from .glossary import config_dir
+
+    return config_dir() / BUNDLE_NAME
+
+
+def installed_asset_path() -> Path | None:
+    """이미 설치된 사전 파일(프로그램 폴더 우선, 다음 사용자 폴더)."""
+    for candidate in (program_asset_path(), user_asset_path()):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def install_dir() -> Path:
+    """사전을 설치할 폴더. 프로그램 폴더 우선, 쓸 수 없으면 설정 폴더."""
+    from .glossary import config_dir, program_dir
+    from .storage import is_writable_dir
+
+    program = program_dir()
+    return program if is_writable_dir(program) else config_dir()
+
+
+def ensure_asset(
+    progress: Callable[[str, float], None] | None = None,
+    cancelled: Callable[[], bool] | None = None,
+) -> Path:
+    """사전이 없으면 GitHub 릴리스에서 받아 설치한다(있으면 그대로).
+
+    실패하면 `DownloadError` — 호출자(첫 실행 UI)가 안내하고 앱은 사전 없이 계속 동작한다.
+    """
+    existing = installed_asset_path()
+    if existing is not None and _read_archive(existing):
+        return existing
+    target = install_dir() / BUNDLE_NAME
+    download_file(
+        asset_url(),
+        target,
+        sha256=asset_sha256(),
+        progress=progress,
+        cancelled=cancelled,
+        label="일반어 사전",
+    )
+    _ARCHIVE_CACHE.pop(target, None)
+    if not _read_archive(target):
+        raise DownloadError("내려받은 일반어 사전을 읽을 수 없습니다(형식 오류).")
+    return target
 
 
 def _read_archive(path: Path) -> frozenset[str]:
@@ -142,6 +224,11 @@ def describe_available(
     if converted.is_file():
         cached = _CACHE.get(converted)
         return f"내려받기 변환 · {converted.name}", len(cached[1]) if cached else None
+    installed = installed_asset_path()
+    if installed is not None and installed != bundled:
+        cached = _ARCHIVE_CACHE.get(installed)
+        where = "프로그램 폴더" if installed == program_asset_path() else "사용자 폴더"
+        return f"설치된 사전 · {where}", len(cached[1]) if cached else None
     archive = bundled if bundled is not None else bundled_path()
     if archive.is_file():
         return "포함된 사전", bundled_count(bundled)
@@ -152,8 +239,10 @@ def load_available(
     explicit: str = "",
     bundled: Path | None = None,
 ) -> tuple[frozenset[str], str]:
-    """쓸 수 있는 사전을 고른다: 사용자 지정 → 사용자 변환본 → **포함된 사전**.
+    """쓸 수 있는 사전을 고른다.
 
+    순서: 사용자 지정 → 사용자 변환본 → **설치된 사전**(프로그램/사용자 폴더)
+    → 포함된 사전(개발·full 빌드). 네트워크는 쓰지 않는다(다운로드는 `ensure_asset`).
     돌려주는 값은 (단어 집합, 설명). 어느 것도 없으면 (빈 집합, "없음").
     """
     target = explicit.strip()
@@ -166,6 +255,12 @@ def load_available(
         words = load(converted)
         if words:
             return words, f"내려받기 변환 · {converted.name}"
+    installed = installed_asset_path()
+    if installed is not None and installed != bundled:
+        words = _read_archive(installed)
+        if words:
+            where = "프로그램 폴더" if installed == program_asset_path() else "사용자 폴더"
+            return words, f"설치된 사전 · {where}"
     archive = bundled if bundled is not None else bundled_path()
     words = _read_archive(archive)
     if words:

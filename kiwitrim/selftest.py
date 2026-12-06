@@ -80,26 +80,32 @@ def run(argv: list[str] | None = None) -> int:
         bundled = lexicon.bundled_path()
         # 실제로 배포되는 자산은 사용자 사전과 **별도로** 검증한다(사용자 사전이 가려서는 안 된다).
         bundled_words = lexicon.load_bundled(bundled)
+        installed = lexicon.installed_asset_path()
         report["lexicon"] = {
             "source": source,
             "words": len(words),
             "bundled_exists": bundled.is_file(),
             "bundled_words": len(bundled_words),
             "bundled_meta": lexicon.bundled_info(),
+            "installed": str(installed) if installed is not None else "",
         }
 
         # 포함 자산은 제품의 일부다. 없거나 읽을 수 없으면 성공(0)으로 끝내지 않는다.
+        # 단, slim 빌드는 사전을 포함하지 않고 첫 실행에 내려받는 것이 정상이다.
         saved = report.setdefault("problems", [])
         problems: list[str] = saved if isinstance(saved, list) else []
         report["problems"] = problems
-        if not bundled.is_file():
-            problems.append(f"포함된 일반어 사전이 없습니다: {bundled}")
-        elif not bundled_words:
+        full_bundle = lexicon.bundled_meta_path(bundled).is_file()
+        if bundled.is_file() and not bundled_words:
             problems.append(f"포함된 일반어 사전을 읽지 못했습니다: {bundled}")
-        elif len(bundled_words) < 100_000:
+        elif bundled.is_file() and len(bundled_words) < 100_000:
             problems.append(
                 f"포함된 일반어 사전이 너무 적습니다({len(bundled_words):,}개): {bundled}"
             )
+        elif full_bundle and not bundled.is_file():
+            problems.append(f"full 빌드인데 포함된 일반어 사전이 없습니다: {bundled}")
+        if not bundled.is_file() and installed is None:
+            report["first_run_download"] = "사전·엔진은 첫 실행에 내려받습니다(slim)"
         notice = bundled.parent / "NOTICE_urimalsaem.txt"
         try:
             notice_text = notice.read_text(encoding="utf-8")

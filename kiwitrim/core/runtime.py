@@ -34,6 +34,8 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
+from .storage import is_writable_dir
+
 APP_DIR_NAME = "KiwiTrim"
 RUNTIME_DIR_NAME = "kiwi_runtime"
 DEFAULT_VERSION = "0.23.1"
@@ -792,6 +794,31 @@ def install(
         version=plan[0].version,
         detail=str(target),
     )
+
+
+def ensure_engine(
+    progress: ProgressFn | None = None,
+    version: str | None = None,
+) -> tuple[RuntimeInfo | None, str]:
+    """쓸 수 있는 엔진이 없으면 **내려받아 설치**한다. (정보, 오류 메시지)
+
+    설치 위치는 exe 옆 `kiwi_runtime`(쓰기 가능하면), 아니면 사용자 폴더다.
+    버전은 고정한다(네이티브 확장을 실행 시점에 받아 로드하므로 재현성이 중요).
+    """
+    info = resolve()
+    if info is not None:
+        return info, ""
+
+    pinned = (version or DEFAULT_VERSION).strip() or DEFAULT_VERSION
+    if is_writable_dir(app_dir()):
+        target, source = portable_dir(), RuntimeSource.PORTABLE
+    else:
+        target, source = user_dir(), RuntimeSource.USER
+    try:
+        installed = install(target, version=pinned, source=source, progress=progress)
+    except (RuntimeError_, OSError) as exc:
+        return None, str(exc)
+    return installed, ""
 
 
 def describe_resolution(source: str = "auto", custom_path: str = "") -> str:
