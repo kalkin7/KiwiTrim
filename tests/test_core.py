@@ -943,6 +943,35 @@ def test_sha256_stable_propagates_change_time_error(
     _error_of(storage.StorageError, lambda: storage.sha256_stable(target))
 
 
+def test_change_time_reports_error_for_invalid_handle(tmp_path: Path) -> None:
+    """잘못된 핸들은 '지원 안 함'이 아니라 오류다."""
+    import os as os_module
+
+    from kiwitrim.core import storage
+
+    target = tmp_path / "a.txt"
+    target.write_bytes(b"A")
+    handle = os_module.open(target, os_module.O_RDONLY)
+    os_module.close(handle)  # 닫힌 핸들
+
+    _error_of(storage.StorageError, lambda: storage._change_time(handle))
+
+
+def test_change_time_posix_fstat_error_is_not_unsupported(
+    monkeypatch,
+) -> None:
+    """POSIX fstat 오류도 '지원 안 함'으로 둔갑하지 않는다."""
+    from kiwitrim.core import storage
+
+    def boom(_handle: int) -> object:
+        raise OSError("EIO")
+
+    monkeypatch.setattr(storage.os, "name", "posix")
+    monkeypatch.setattr(storage.os, "fstat", boom)
+
+    _error_of(storage.StorageError, lambda: storage._change_time(1))
+
+
 def test_sha256_stable_returns_digest_for_stable_file(tmp_path: Path) -> None:
     import hashlib
 

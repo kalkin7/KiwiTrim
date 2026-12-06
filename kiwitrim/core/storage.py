@@ -149,9 +149,12 @@ def _change_time(handle: int) -> int | object:
     """
     if os.name != "nt":
         try:
-            return int(os.fstat(handle).st_ctime_ns)
-        except (AttributeError, OSError):
-            return CHANGE_TIME_UNSUPPORTED
+            info = os.fstat(handle)
+        except OSError as exc:
+            # 질의 오류는 '지원 안 함'이 아니다 — 그대로 실패한다.
+            raise StorageError(f"파일 변경 시각 확인 실패: {exc}") from exc
+        value = getattr(info, "st_ctime_ns", None)
+        return CHANGE_TIME_UNSUPPORTED if value is None else int(value)
     try:  # pragma: no cover - 플랫폼 분기
         import ctypes
         import msvcrt
@@ -165,9 +168,13 @@ def _change_time(handle: int) -> int | object:
                 ("FileAttributes", ctypes.c_uint),
             ]
 
+        win_dll = getattr(ctypes, "WinDLL", None)
+        if win_dll is None:
+            return CHANGE_TIME_UNSUPPORTED
+        kernel32 = win_dll("kernel32", use_last_error=True)
         raw = msvcrt.get_osfhandle(handle)
         info = _FileBasicInfo()
-        ok = ctypes.windll.kernel32.GetFileInformationByHandleEx(  # type: ignore[attr-defined]
+        ok = kernel32.GetFileInformationByHandleEx(
             ctypes.c_void_p(raw), 0, ctypes.byref(info), ctypes.sizeof(info)
         )
         if ok:
@@ -180,9 +187,7 @@ def _change_time(handle: int) -> int | object:
         )
     except StorageError:
         raise
-    except Exception as exc:  # API 자체를 쓸 수 없으면 지원 안 함으로 본다
-        if os.name == "nt" and not hasattr(ctypes, "windll"):
-            return CHANGE_TIME_UNSUPPORTED
+    except Exception as exc:
         raise StorageError(f"파일 변경 시각 확인 실패: {exc}") from exc
 
 
