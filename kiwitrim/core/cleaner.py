@@ -726,6 +726,14 @@ def process_file(
     # 원본 신원: 호출자가 **확인 시점에 고정한 경로·키**를 주면 그것을 쓴다.
     # (읽기 후 경로를 다시 해석하면 다른 파일의 바이트로 원본을 덮어쓸 수 있다.)
     read_path = Path(source_path) if source_path is not None else src
+    if source_key is not None and _path_key(read_path) != source_key:
+        # 키와 읽기 경로가 서로 다른 파일을 가리킨다 → 아무것도 하지 않는다.
+        return JobResult(
+            src=src,
+            status="error",
+            message="원본 경로가 확인 이후에 바뀌었습니다. 원본을 읽거나 덮어쓰지 않았습니다.",
+            options=opts,
+        )
     stamp = file_stamp(read_path)
     bound_source = source_key or _path_key(read_path)
     try:

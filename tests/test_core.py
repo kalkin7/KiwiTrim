@@ -766,6 +766,26 @@ def test_backup_missing_source_leaves_no_backup(tmp_path: Path) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
+def test_mismatched_bound_pair_is_rejected(tmp_path: Path) -> None:
+    """키와 읽기 경로가 다른 파일을 가리키면 아무것도 하지 않는다."""
+    listed = tmp_path / "a.txt"
+    other = tmp_path / "b.txt"
+    listed.write_text("AAA\n", encoding="utf-8")
+    other.write_text("BBB\n", encoding="utf-8")
+
+    result = process_file(
+        listed,
+        CleanOptions(output_mode=OUTPUT_OVERWRITE),
+        _engine(),
+        source_key=destination_key(listed),  # A의 키
+        source_path=other,  # B의 경로
+    )
+
+    assert result.status == "error"
+    assert listed.read_text(encoding="utf-8") == "AAA\n"
+    assert not list(tmp_path.glob("*.bak"))
+
+
 def test_read_uses_bound_source_path(tmp_path: Path) -> None:
     """확인 시점에 고정한 실제 경로에서 읽는다(경로 재해석으로 다른 파일을 읽지 않는다)."""
     listed = tmp_path / "a.txt"

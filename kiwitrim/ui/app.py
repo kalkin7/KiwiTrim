@@ -384,9 +384,14 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
                 "저장 폴더", "고급 탭에서 정리본을 저장할 폴더를 먼저 지정해 주세요.", parent=self
             )
             return
-        # 확인 대화상자 **전에** 각 입력의 경로 신원과 실제 읽기 경로를 고정한다.
-        bound_sources = {str(path): destination_key(path) for path in paths}
-        bound_paths = {str(path): os.path.realpath(str(path)) for path in paths}
+        # 확인 대화상자 **전에** 각 입력의 실제 경로와 신원 키를 **한 번의 해석**으로 고정한다.
+        # (두 번 해석하면 그 사이 정셀이 바뀔 때 키와 읽기 경로가 서로 다른 파일을 가리킨다.)
+        bound: dict[str, tuple[str, str]] = {}
+        for path in paths:
+            resolved = os.path.realpath(str(path))
+            bound[str(path)] = (destination_key(Path(resolved)), resolved)
+        bound_sources = {key: value[0] for key, value in bound.items()}
+        bound_paths = {key: value[1] for key, value in bound.items()}
         if opts.output_mode == OUTPUT_OVERWRITE and not messagebox.askyesno(
             "원본 덮어쓰기",
             "원본 파일을 덮어씁니다. 계속할까요?\n(백업 옵션이 켜져 있으면 .bak 파일을 먼저 만듭니다.)",
