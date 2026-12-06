@@ -140,6 +140,12 @@ def sha256_stable(path: Path, identity: tuple[int, int] | None = None) -> str:
             raise StorageError(
                 "저장 대상이 확인 중에 바뀌었습니다. 저장하지 않았습니다."
             )
+        # 해시하는 동안 **경로가 다른 파일로 교체**되었는지도 본다(핸들은 옛 파일을 계속 읽는다).
+        named = file_identity(path)
+        if named is not None and named != (after.st_dev, after.st_ino):
+            raise StorageError(
+                "저장 대상 파일이 확인 중에 교체되었습니다. 저장하지 않았습니다."
+            )
         return digest.hexdigest()
     except OSError as exc:
         raise StorageError(f"{path.name} 확인 실패: {exc.strerror or exc}") from exc

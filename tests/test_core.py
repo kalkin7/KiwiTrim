@@ -790,6 +790,35 @@ def test_sha256_stable_detects_change_during_read(tmp_path: Path, monkeypatch) -
     assert target.read_bytes() == b"B" * 20
 
 
+def test_sha256_stable_detects_path_replaced_during_read(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """해시 중 경로가 다른 파일로 교체되어도 거부한다."""
+    import os as os_module
+
+    from kiwitrim.core import storage
+
+    target = tmp_path / "a.txt"
+    target.write_bytes(b"A" * 10)
+    replacement = tmp_path / "new.txt"
+    replacement.write_bytes(b"B" * 10)
+    real_read = os_module.read
+    calls = {"n": 0}
+
+    def fake_read(fd: int, size: int) -> bytes:
+        chunk = real_read(fd, size)
+        calls["n"] += 1
+        if calls["n"] == 1:
+            os_module.replace(replacement, target)  # 경로가 다른 파일을 가리키게 된다
+        return chunk
+
+    monkeypatch.setattr(os_module, "read", fake_read)
+
+    # 교체가 성공했다면 해시 중 교체로 거부되고, OS가 교체를 막았다면 읽기 오류로 끝난다.
+    _error_of(storage.StorageError, lambda: storage.sha256_stable(target))
+    assert target.exists()
+
+
 def test_sha256_stable_returns_digest_for_stable_file(tmp_path: Path) -> None:
     import hashlib
 
