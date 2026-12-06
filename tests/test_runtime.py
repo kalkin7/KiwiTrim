@@ -235,6 +235,150 @@ def test_prepare_model_dir_handles_missing_folder() -> None:
         assert "없습니다" in note
 
 
+def test_parse_requirement_accepts_hyphen_name() -> None:
+    meta = {"info": {"requires_dist": ["kiwipiepy-model (>=0.23.0,<0.24.0)", "numpy"]}}
+    low, high = runtime._parse_requirement(meta)
+    assert low == (0, 23, 0)
+    assert high == (0, 24, 0)
+
+
+def test_activate_clears_submodules() -> None:
+    import types
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = _make_fake_runtime(Path(tmp) / "rt")
+        info = runtime.RuntimeInfo(source=runtime.RuntimeSource.CUSTOM, path=path)
+        original_path = list(sys.path)
+        sub_mod = "kiwipiepy._dummy_sub"
+        sys.modules[sub_mod] = types.ModuleType(sub_mod)
+        try:
+            runtime.activate(info)
+            assert sub_mod not in sys.modules
+        finally:
+            sys.modules.pop(sub_mod, None)
+            sys.path[:] = original_path
+
+
+def test_install_raises_on_cancel() -> None:
+    from kiwitrim.core.download import DownloadCancelled
+
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            runtime.install(Path(tmp) / "rt", cancelled=lambda: True)
+        except DownloadCancelled:
+            return
+        raise AssertionError("DownloadCancelled가 발생하지 않았습니다")
+
+
+def test_install_restores_backup_on_rename_failure() -> None:
+    import hashlib
+    import zipfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        target = base / "kiwi_runtime"
+        target.mkdir()
+        (target / "marker.txt").write_text("keep-me", encoding="utf-8")
+
+        wheel = base / "dummy.whl"
+        with zipfile.ZipFile(wheel, "w") as zf:
+            zf.writestr("kiwipiepy/__init__.py", "")
+        digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+
+        orig_plan = runtime.plan_install
+        orig_validate = runtime.validate_dir
+        orig_rename = Path.rename
+
+        def fake_plan(_version=None):
+            return [
+                runtime.InstallPlan(
+                    "kiwipiepy",
+                    "0.23.1",
+                    wheel.name,
+                    wheel.as_uri(),
+                    digest,
+                    kind="wheel",
+                )
+            ]
+
+        def failing_rename(self: Path, dst: Path) -> Path:
+            if self.name.endswith(".new") and dst == target:
+                raise OSError("rename blocked")
+            return orig_rename(self, dst)
+
+        runtime.plan_install = fake_plan  # type: ignore[assignment]
+        runtime.validate_dir = lambda _p: None  # type: ignore[assignment]
+        Path.rename = failing_rename  # type: ignore[assignment]
+        try:
+            try:
+                runtime.install(target)
+            except runtime.RuntimeError_:
+                pass
+            else:
+                raise AssertionError("RuntimeError_가 발생하지 않았습니다")
+            assert (target / "marker.txt").read_text(encoding="utf-8") == "keep-me"
+        finally:
+            runtime.plan_install = orig_plan  # type: ignore[assignment]
+            runtime.validate_dir = orig_validate  # type: ignore[assignment]
+            Path.rename = orig_rename  # type: ignore[assignment]
+
+
+def test_install_aborts_before_swap_when_cancelled_during_extract() -> None:
+    import hashlib
+    import zipfile
+
+    from kiwitrim.core.download import DownloadCancelled
+
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        target = base / "kiwi_runtime"
+        target.mkdir()
+        (target / "marker.txt").write_text("keep-me", encoding="utf-8")
+
+        wheel = base / "dummy.whl"
+        with zipfile.ZipFile(wheel, "w") as zf:
+            zf.writestr("kiwipiepy/__init__.py", "")
+        digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+
+        orig_plan = runtime.plan_install
+        orig_validate = runtime.validate_dir
+        orig_extract = runtime._extract
+        cancel_flag = False
+
+        def fake_plan(*_args, **_kwargs):
+            return [
+                runtime.InstallPlan(
+                    "kiwipiepy",
+                    "0.23.1",
+                    wheel.name,
+                    wheel.as_uri(),
+                    digest,
+                    kind="wheel",
+                )
+            ]
+
+        def cancel_during_extract(whl: Path, dest: Path) -> None:
+            nonlocal cancel_flag
+            orig_extract(whl, dest)
+            cancel_flag = True
+
+        runtime.plan_install = fake_plan  # type: ignore[assignment]
+        runtime.validate_dir = lambda _p: None  # type: ignore[assignment]
+        runtime._extract = cancel_during_extract  # type: ignore[assignment]
+        try:
+            try:
+                runtime.install(target, cancelled=lambda: cancel_flag)
+            except DownloadCancelled:
+                pass
+            else:
+                raise AssertionError("DownloadCancelled가 발생하지 않았습니다")
+            assert (target / "marker.txt").read_text(encoding="utf-8") == "keep-me"
+        finally:
+            runtime.plan_install = orig_plan  # type: ignore[assignment]
+            runtime.validate_dir = orig_validate  # type: ignore[assignment]
+            runtime._extract = orig_extract  # type: ignore[assignment]
+
+
 def run_all() -> int:
     tests = [(name, obj) for name, obj in sorted(globals().items()) if name.startswith("test_")]
     failures = 0

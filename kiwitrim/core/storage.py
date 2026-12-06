@@ -50,7 +50,7 @@ def read_bytes(path: Path) -> bytes:
 def file_identity(path: Path) -> tuple[int, int] | None:
     """파일 신원(볼륨, inode). 파일 시스템이 inode를 주지 않으면 None.
 
-    경로가 아니라 **파일 자체**를 식별해, 확인 후 정셀 재지정으로 다른 파일을
+    경로가 아니라 **파일 자체**를 식별해, 확인 후 정션 재지정으로 다른 파일을
     읽거나 덮어쓰는 것을 막는다. 상태를 읽지 못하면 `StorageError`(fail-closed).
     """
     try:
@@ -64,31 +64,39 @@ def file_identity(path: Path) -> tuple[int, int] | None:
     return (info.st_dev, info.st_ino)
 
 
-def read_bytes_verified(path: Path, identity: tuple[int, int] | None) -> bytes:
-    """연 핸들의 신원을 확인한 뒤 **같은 핸들**에서 읽는다(경로 재해석 경쟁 차단)."""
+def read_bytes_with_identity(
+    path: Path, identity: tuple[int, int] | None = None
+) -> tuple[bytes, tuple[int, int] | None]:
+    """연 핸들의 신원을 확인·기록한 뒤 **같은 핸들**에서 읽는다(경로 재해석 경쟁 차단)."""
     try:
         handle = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
     except OSError as exc:
         raise StorageError(f"{path.name} 읽기 실패: {exc.strerror or exc}") from exc
     try:
-        if identity is not None:
-            info = os.fstat(handle)
-            if (info.st_dev, info.st_ino) != identity:
-                raise StorageError(
-                    "원본 파일이 확인 이후에 바뀌었습니다. 원본을 읽거나 덮어쓰지 않았습니다."
-                )
+        info = os.fstat(handle)
+        actual = (info.st_dev, info.st_ino) if info.st_ino else None
+        if identity is not None and (info.st_dev, info.st_ino) != identity:
+            raise StorageError(
+                "원본 파일이 확인 이후에 바뀌었습니다. 원본을 읽거나 덮어쓰지 않았습니다."
+            )
         chunks: list[bytes] = []
         while True:
             chunk = os.read(handle, 1 << 20)
             if not chunk:
                 break
             chunks.append(chunk)
-        return b"".join(chunks)
+        return b"".join(chunks), actual
     except OSError as exc:
         raise StorageError(f"{path.name} 읽기 실패: {exc.strerror or exc}") from exc
     finally:
         with contextlib.suppress(OSError):
             os.close(handle)
+
+
+def read_bytes_verified(path: Path, identity: tuple[int, int] | None) -> bytes:
+    """연 핸들의 신원을 확인한 뒤 **같은 핸들**에서 읽는다(경로 재해석 경쟁 차단)."""
+    data, _actual = read_bytes_with_identity(path, identity)
+    return data
 
 
 def file_stamp(path: Path) -> tuple[int, int] | None:
@@ -460,24 +468,44 @@ def make_backup(path: Path, limit: int = 99, data: bytes | None = None) -> Path:
 
 def list_backups(path: Path) -> list[Path]:
     """해당 파일의 백업 목록(최신 우선)."""
-    pattern = f"{path.name}{BACKUP_SUFFIX}*"
+    prefix = f"{path.name}{BACKUP_SUFFIX}"
+    prefix_key = os.path.normcase(prefix)
+    found: list[tuple[int, Path]] = []
     try:
-        found = [p for p in path.parent.glob(pattern) if p.is_file()]
+        entries = list(path.parent.iterdir())
     except OSError:
         return []
-    return sorted(found, key=lambda p: p.name, reverse=True)
+    for entry in entries:
+        if not entry.is_file():
+            continue
+        name = entry.name
+        if not os.path.normcase(name).startswith(prefix_key):
+            continue
+        tail = name[len(prefix) :]
+        if tail == "":
+            found.append((0, entry))
+        elif tail.startswith(".") and tail[1:].isdigit():
+            found.append((int(tail[1:]), entry))
+    found.sort(key=lambda item: item[0], reverse=True)
+    return [entry for _index, entry in found]
 
 
 def restore_backup(backup: Path, target: Path) -> Path | None:
-    """백업을 원본 자리로 되돌린다. 현재 파일은 .before-restore로 남긴다."""
+    """백업을 원본 자리로 원자적으로 되돌린다. 현재 파일은 .before-restore로 남긴다."""
+    payload = read_bytes(backup)
     safety: Path | None = None
     try:
-        if target.exists():
-            safety = target.with_name(target.name + RESTORE_SAFETY_SUFFIX)
-            shutil.copy2(target, safety)
-        shutil.copy2(backup, target)
+        target_exists = target.exists()
     except OSError as exc:
         raise StorageError(f"{target.name} 복원 실패: {exc.strerror or exc}") from exc
+    if target_exists:
+        safety = target.with_name(target.name + RESTORE_SAFETY_SUFFIX)
+        atomic_write_bytes(safety, read_bytes(target))
+        with contextlib.suppress(OSError):
+            shutil.copystat(target, safety)
+    atomic_write_bytes(target, payload)
+    with contextlib.suppress(OSError):
+        shutil.copystat(backup, target)
     return safety
 
 

@@ -26,7 +26,7 @@ class PreviewWindow(tk.Toplevel):
         in_size: int,
         out_size: int,
         highlight: bool = True,
-        on_save: Callable[[], None] | None = None,
+        on_save: Callable[[], bool | None] | None = None,
     ) -> None:
         super().__init__(master)
         self.title(f"미리보기 — {path.name}")
@@ -162,5 +162,6 @@ class PreviewWindow(tk.Toplevel):
     def _save(self) -> None:
         if self._on_save is None:
             return
-        self._on_save()
-        self.destroy()
+        saved = self._on_save()
+        if saved is not False:
+            self.destroy()

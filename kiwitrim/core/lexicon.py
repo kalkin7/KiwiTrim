@@ -123,14 +123,17 @@ def install_dir() -> Path:
 def ensure_asset(
     progress: Callable[[str, float], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
+    *,
+    force: bool = False,
 ) -> Path:
-    """사전이 없으면 GitHub 릴리스에서 받아 설치한다(있으면 그대로).
+    """사전이 없으면 GitHub 릴리스에서 받아 설치한다(`force=True`면 다시 내려받는다).
 
     실패하면 `DownloadError` — 호출자(첫 실행 UI)가 안내하고 앱은 사전 없이 계속 동작한다.
     """
-    existing = installed_asset_path()
-    if existing is not None and _read_archive(existing):
-        return existing
+    if not force:
+        existing = installed_asset_path()
+        if existing is not None and _read_archive(existing):
+            return existing
     target = install_dir() / BUNDLE_NAME
     download_file(
         asset_url(),

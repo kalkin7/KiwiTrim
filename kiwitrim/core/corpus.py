@@ -432,7 +432,7 @@ def clear_cache() -> None:
 
 
 def corpus_for_file(path: Path) -> CorpusIndex:
-    """**그 파일 하나만** 근거로 쓰는 인덱스(폴더에 무관한 책이 섯일 때 안전)."""
+    """**그 파일 하나만** 근거로 쓰는 인덱스(폴더에 무관한 책이 섞일 때 안전)."""
     try:
         stat = path.stat()
         key = path.resolve()

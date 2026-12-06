@@ -227,7 +227,6 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
                 with contextlib.suppress(tk.TclError):
                     widget.drop_target_register(DND_FILES)  # type: ignore[attr-defined]
                     widget.dnd_bind("<<Drop>>", self._on_drop)  # type: ignore[attr-defined]
-            self.kiwi_var.set("Kiwi 대기 중")
             return
         self.status_var.set(
             "드래그앤드롭 모듈이 없어 [파일 열기]/[폴더 열기]만 사용할 수 있습니다."
@@ -397,7 +396,7 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
             )
             return
         # 확인 대화상자 **전에** 각 입력의 실제 경로와 신원 키를 **한 번의 해석**으로 고정한다.
-        # (두 번 해석하면 그 사이 정셀이 바뀔 때 키와 읽기 경로가 서로 다른 파일을 가리킨다.)
+        # (두 번 해석하면 그 사이 정션이 바뀔 때 키와 읽기 경로가 서로 다른 파일을 가리킨다.)
         bound: dict[str, tuple[str, str]] = {}
         bound_ids: dict[str, tuple[int, int] | None] = {}
         for path in paths:
@@ -525,6 +524,8 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
 
     def _handle_event(self, event: WorkerEvent) -> None:
         if event.kind == "warmup":
+            if self._worker_mode == MODE_PREVIEW and self.worker is not None:
+                self.engine.adopt_backend(self.worker.engine)
             label = event.message or ""
             if self.engine.warmup_error:
                 self.kiwi_var.set(label)
@@ -625,10 +626,10 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
             on_save=lambda target=result: self._save_preview(target),
         )
 
-    def _save_preview(self, result: JobResult) -> None:
+    def _save_preview(self, result: JobResult) -> bool:
         if result.payload is None:
             messagebox.showerror("저장", "저장할 데이터가 없습니다.", parent=self)
-            return
+            return False
         # 미리보기는 **만들 때의 옵션**으로 저장한다(화면 옵션이 바뀌어도 바이트는 그대로).
         opts = result.options or self._current_options()
         listed = [*self.filelist.all_paths(), result.src]
@@ -637,7 +638,7 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
             plan_destinations(listed, opts, allow_existing=True)
         except DestinationError as exc:
             messagebox.showerror("저장 경로", str(exc), parent=self)
-            return
+            return False
 
         out_path = resolve_out_path(result.src, opts)
         src_key = destination_key(result.src)
@@ -656,14 +657,14 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
                 f"'{result.src.name}' 원본을 덮어씁니다. 계속할까요?",
                 parent=self,
             ):
-                return
+                return False
         elif out_path.exists():
             if not messagebox.askyesno(
                 "덮어쓰기 확인",
                 f"'{out_path.name}'이(가) 이미 있습니다. 덮어쓸까요?",
                 parent=self,
             ):
-                return
+                return False
         else:
             expected = None
         if expected is not None:
@@ -679,12 +680,16 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
                 lossy=result.decode_lossy,
                 approved=approved,
                 protected=protected,
+                source_identity=result.source_identity,
+                source_bytes=result.source_bytes,
             )
         except StorageError as exc:
             messagebox.showerror("저장 실패", str(exc), parent=self)
-            return
+            return False
         result.status = "ok"  # 텍스트 저장이 끝났다 — 이제야 학습 결과를 반영한다
         notes = commit_staged(result)
+        if opts.learn_style:
+            self.engine.clear_glossary()
         result.out_path = out_path
         self.results[FileList.key_for(result.src)] = result
         self.filelist.apply_result(result)
@@ -692,6 +697,7 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
             self.status_var.set(f"저장했습니다: {out_path} · {' '.join(notes)}")
         else:
             self.status_var.set(f"저장했습니다: {out_path}")
+        return True
 
     def _show_info(self) -> None:
         path = self.filelist.selected_path()
@@ -734,10 +740,10 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
         if need_asset:
             lines.append("· 일반어 사전(약 1.6MB)")
         if need_engine:
-            lines.append("· Kiwi 엔진(약 95MB, 처음 한 번만)")
+            lines.append("· Kiwi 엔진(약 100MB, 처음 한 번만)")
         if not messagebox.askyesno(
             "처음 실행 준비",
-            "뷰어 폴더에 필요한 파일이 없습니다. 지금 내려받을까요?\n\n"
+            "프로그램 폴더에 필요한 파일이 없습니다. 지금 내려받을까요?\n\n"
             + "\n".join(lines)
             + "\n\n나중에 [도구] 메뉴에서 다시 받을 수 있습니다.",
             parent=self,
@@ -761,7 +767,11 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
                 notes.append("사전 설치 완료")
             if need_engine:
                 progress("Kiwi 엔진 준비 중…", 0.0)
-                info, error = ensure_engine(progress=progress)
+                info, error = ensure_engine(
+                    progress=progress,
+                    version=self.settings.kiwi_version,
+                    cancelled=cancelled,
+                )
                 if info is None:
                     raise DownloadError(error or "Kiwi 엔진을 설치하지 못했습니다.")
                 notes.append("엔진 설치 완료")
@@ -789,7 +799,7 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
             )
 
     def _download_lexicon(self) -> None:
-        """일반어 사전만 따로 내려받는다(이미 있으면 덮어쓰지 않는다)."""
+        """일반어 사전을 내려받는다(이미 있을 때는 확인 후 덮어쓴다)."""
         if self._busy:
             messagebox.showinfo(
                 "일반어 사전", "진행 중인 작업이 끝난 뒤에 시도해 주세요.", parent=self
@@ -803,7 +813,7 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
             return
 
         def task(progress, cancelled) -> tuple[bool, str]:
-            ensure_asset(progress=progress, cancelled=cancelled)
+            ensure_asset(progress=progress, cancelled=cancelled, force=True)
             return True, "일반어 사전 설치 완료"
 
         def done(ok: bool) -> None:
@@ -850,6 +860,7 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
         self.status_var.set(
             f"용어집 {added}개 추가 → {target.name} (전체 {total}개). 원본 파일은 그대로 두었습니다."
         )
+        self.engine.clear_glossary()
         self._sync_engine_mode()
 
     def _open_output_dir(self) -> None:

@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
+from .download import USER_AGENT, DownloadCancelled
 from .storage import is_writable_dir
 
 APP_DIR_NAME = "KiwiTrim"
@@ -446,8 +447,10 @@ def activate(info: RuntimeInfo) -> RuntimeInfo:
     _add_dll_dirs(dll_dirs(info))
     if info.path is None:
         return info
-    for name in (CORE_PACKAGE, MODEL_PACKAGE, EXTENSION_MODULE):
-        sys.modules.pop(name, None)
+    prefixes = (CORE_PACKAGE, MODEL_PACKAGE, EXTENSION_MODULE)
+    for mod_name in list(sys.modules):
+        if mod_name in prefixes or any(mod_name.startswith(f"{pkg}.") for pkg in prefixes):
+            sys.modules.pop(mod_name, None)
     entry = str(info.path)
     with contextlib.suppress(ValueError):
         sys.path.remove(entry)
@@ -573,7 +576,11 @@ def _parse_requirement(meta: dict) -> tuple[tuple[int, ...] | None, tuple[int, .
     """kiwipiepy 의 requires_dist 에서 kiwipiepy_model 범위를 뽑는다."""
     for line in meta.get("info", {}).get("requires_dist") or []:
         text = str(line).replace(" ", "")
-        if not text.startswith(f"{MODEL_PACKAGE}"):
+        match = re.match(r"([A-Za-z0-9_.-]+)", text)
+        if not match:
+            continue
+        name = re.sub(r"[-_.]+", "_", match.group(1)).lower()
+        if name != MODEL_PACKAGE:
             continue
         low = re.search(r">=\s*([\d.]+)", text)
         high = re.search(r"<\s*([\d.]+)", text)
@@ -584,10 +591,10 @@ def _parse_requirement(meta: dict) -> tuple[tuple[int, ...] | None, tuple[int, .
     return None, None
 
 
-def _choose_model_version(core_meta: dict) -> str:
+def _choose_model_version(core_meta: dict, model_meta: dict | None = None) -> str:
     low, high = _parse_requirement(core_meta)
-    model_meta = _fetch_json(PYPI_JSON.format(package=MODEL_PACKAGE))
-    releases = [key for key in model_meta.get("releases", {}) if model_meta["releases"][key]]
+    meta = model_meta if model_meta is not None else _fetch_json(PYPI_JSON.format(package=MODEL_PACKAGE))
+    releases = [key for key in meta.get("releases", {}) if meta["releases"][key]]
     if not releases:
         raise RuntimeError_("kiwipiepy_model 배포본을 찾지 못했습니다.")
     for candidate in sorted(releases, key=_version_key, reverse=True):
@@ -600,8 +607,18 @@ def _choose_model_version(core_meta: dict) -> str:
     return max(releases, key=_version_key)
 
 
-def plan_dependency(package: str) -> InstallPlan:
+def _check_cancelled(cancelled: Callable[[], bool] | None, label: str = "Kiwi 엔진") -> None:
+    if cancelled is not None and cancelled():
+        raise DownloadCancelled(f"{label}: 사용자가 취소했습니다.")
+
+
+def plan_dependency(
+    package: str,
+    *,
+    cancelled: Callable[[], bool] | None = None,
+) -> InstallPlan:
     """단일 패키지(의존성)의 최신 적합 배포본을 고른다."""
+    _check_cancelled(cancelled, package)
     meta = _fetch_json(PYPI_JSON.format(package=package))
     version = str(meta.get("info", {}).get("version", ""))
     files = meta.get("releases", {}).get(version, [])
@@ -619,10 +636,16 @@ def plan_dependency(package: str) -> InstallPlan:
     )
 
 
-def plan_install(version: str | None = None) -> list[InstallPlan]:
+def plan_install(
+    version: str | None = None,
+    *,
+    cancelled: Callable[[], bool] | None = None,
+) -> list[InstallPlan]:
     """내려받을 휠 목록을 결정한다(버전별 메타데이터 기준)."""
+    _check_cancelled(cancelled)
     if not version:
         version = str(_fetch_json(PYPI_JSON.format(package=CORE_PACKAGE))["info"]["version"])
+    _check_cancelled(cancelled)
     core_meta = _fetch_json(f"https://pypi.org/pypi/{CORE_PACKAGE}/{version}/json")
     files = list(core_meta.get("urls") or []) + list(core_meta.get("releases", {}).get(version, []))
     wheel = _pick_core_wheel(files)
@@ -632,8 +655,9 @@ def plan_install(version: str | None = None) -> list[InstallPlan]:
             f"(필요: {python_abi_tag()}/{platform_tag()})."
         )
 
-    model_version = _choose_model_version(core_meta)
+    _check_cancelled(cancelled)
     model_meta = _fetch_json(PYPI_JSON.format(package=MODEL_PACKAGE))
+    model_version = _choose_model_version(core_meta, model_meta)
     model_files = model_meta.get("releases", {}).get(model_version, [])
     model_file = _pick_sdist(model_files)
     if model_file is None:
@@ -657,7 +681,7 @@ def plan_install(version: str | None = None) -> list[InstallPlan]:
             str(model_file.get("digests", {}).get("sha256", "")),
             kind=model_kind,
         ),
-        *(plan_dependency(name) for name in RUNTIME_DEPENDENCIES),
+        *(plan_dependency(name, cancelled=cancelled) for name in RUNTIME_DEPENDENCIES),
     ]
 
 
@@ -667,16 +691,26 @@ def _report(progress: ProgressFn | None, message: str, fraction: float) -> None:
 
 
 def _download(
-    plan: InstallPlan, target: Path, progress: ProgressFn | None, base: float, span: float
+    plan: InstallPlan,
+    target: Path,
+    progress: ProgressFn | None,
+    base: float,
+    span: float,
+    cancelled: Callable[[], bool] | None = None,
 ) -> None:
+    if cancelled is not None and cancelled():
+        raise DownloadCancelled(f"{plan.package}: 사용자가 취소했습니다.")
     target.parent.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256()
+    request = urllib.request.Request(plan.url, headers={"User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(plan.url, timeout=DOWNLOAD_TIMEOUT) as response:
+        with urllib.request.urlopen(request, timeout=DOWNLOAD_TIMEOUT) as response:
             total = int(response.headers.get("Content-Length") or 0)
             received = 0
             with target.open("wb") as handle:
                 while True:
+                    if cancelled is not None and cancelled():
+                        raise DownloadCancelled(f"{plan.package}: 사용자가 취소했습니다.")
                     chunk = response.read(CHUNK_SIZE)
                     if not chunk:
                         break
@@ -747,10 +781,12 @@ def install(
     version: str | None = None,
     source: RuntimeSource = RuntimeSource.PORTABLE,
     progress: ProgressFn | None = None,
+    cancelled: Callable[[], bool] | None = None,
 ) -> RuntimeInfo:
     """휠을 내려받아 target 폴더에 런타임을 설치한다."""
+    _check_cancelled(cancelled)
     target = Path(target)
-    plan = plan_install(version)
+    plan = plan_install(version, cancelled=cancelled) if cancelled is not None else plan_install(version)
     _report(progress, "설치 준비 중…", 0.02)
 
     staging = target.with_name(target.name + ".new")
@@ -758,13 +794,25 @@ def install(
     _rmtree(staging)
     _rmtree(backup)
 
+    moved_backup = False
     try:
         staging.mkdir(parents=True, exist_ok=True)
         wheels = staging / "_wheels"
         step = 0.85 / max(1, len(plan))
         for index, item in enumerate(plan):
+            if cancelled is not None and cancelled():
+                raise DownloadCancelled("Kiwi 엔진: 사용자가 취소했습니다.")
             base = 0.05 + index * step
-            _download(item, wheels / item.filename, progress, base, step * 0.85)
+            _download(
+                item,
+                wheels / item.filename,
+                progress,
+                base,
+                step * 0.85,
+                cancelled=cancelled,
+            )
+            if cancelled is not None and cancelled():
+                raise DownloadCancelled("Kiwi 엔진: 사용자가 취소했습니다.")
             _report(progress, f"{item.package} 설치 중…", base + step * 0.9)
             if item.kind == "sdist":
                 _extract_sdist(wheels / item.filename, staging)
@@ -775,13 +823,21 @@ def install(
         problem = validate_dir(staging)
         if problem is not None:
             raise RuntimeError_(f"설치 결과가 올바르지 않습니다: {problem}")
+        _check_cancelled(cancelled)
 
         if target.exists():
             try:
                 target.rename(backup)
+                moved_backup = True
             except OSError as exc:
                 raise RuntimeError_(f"기존 폴더를 옮기지 못했습니다: {exc}") from exc
-        staging.rename(target)
+        try:
+            staging.rename(target)
+        except OSError as exc:
+            if moved_backup and backup.exists() and not target.exists():
+                with contextlib.suppress(OSError):
+                    backup.rename(target)
+            raise RuntimeError_(f"새 런타임을 배치하지 못했습니다: {exc}") from exc
         _rmtree(backup)
     except BaseException:
         _rmtree(staging)
@@ -799,6 +855,7 @@ def install(
 def ensure_engine(
     progress: ProgressFn | None = None,
     version: str | None = None,
+    cancelled: Callable[[], bool] | None = None,
 ) -> tuple[RuntimeInfo | None, str]:
     """쓸 수 있는 엔진이 없으면 **내려받아 설치**한다. (정보, 오류 메시지)
 
@@ -808,6 +865,8 @@ def ensure_engine(
     info = resolve()
     if info is not None:
         return info, ""
+    if cancelled is not None and cancelled():
+        raise DownloadCancelled("Kiwi 엔진: 사용자가 취소했습니다.")
 
     pinned = (version or DEFAULT_VERSION).strip() or DEFAULT_VERSION
     if is_writable_dir(app_dir()):
@@ -815,7 +874,12 @@ def ensure_engine(
     else:
         target, source = user_dir(), RuntimeSource.USER
     try:
-        installed = install(target, version=pinned, source=source, progress=progress)
+        if cancelled is not None:
+            installed = install(
+                target, version=pinned, source=source, progress=progress, cancelled=cancelled
+            )
+        else:
+            installed = install(target, version=pinned, source=source, progress=progress)
     except (RuntimeError_, OSError) as exc:
         return None, str(exc)
     return installed, ""

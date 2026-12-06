@@ -34,6 +34,8 @@ class DownloadDialog(tk.Toplevel):
         self.title(title)
         self.transient(master.winfo_toplevel())
         self.resizable(False, False)
+        with contextlib.suppress(tk.TclError):
+            self.grab_set()
         self._task = task
         self._on_done = on_done
         self._events: queue.Queue[tuple[str, object, object]] = queue.Queue()

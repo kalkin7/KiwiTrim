@@ -19,6 +19,7 @@ from .runtime import (
     model_dir_for,
     prepare_model_dir,
 )
+from .storage import file_stamp
 
 
 class GlueMode(str, Enum):
@@ -71,7 +72,7 @@ class GlueEngine:
         self.corpus_joins = 0
         self.glossary_words = 0
         self.lexicon_source = ""
-        self._glossary_key: tuple[str, ...] | None = None
+        self._glossary_key: tuple[tuple[str, tuple[int, int] | None], ...] | None = None
         self._learned: set[str] = set()
         self.warmup_error: str | None = None
         self._model_path: Path | None = None
@@ -94,6 +95,8 @@ class GlueEngine:
         """판정 방식을 바꾼다. 방식이 바뀌면 캐시된 접합 결과는 쓸 수 없다."""
         with self._lock:
             resolved = GlueMode(mode)
+            if resolved is not GlueMode.KIWI:
+                self.warmup_error = None
             if resolved is self._mode:
                 return
             self._mode = resolved
@@ -166,6 +169,27 @@ class GlueEngine:
             clone.model_note = self.model_note
         return clone
 
+    def adopt_backend(self, other: GlueEngine) -> None:
+        """fork된 엔진에서 준비된 Kiwi 인스턴스·워밍업 결과만 이어받는다.
+
+        코퍼스·용어집·사전·접합 캐시는 건드리지 않는다(I26 격리 유지).
+        """
+        if other is self:
+            return
+        with other._lock:
+            kiwi = other._kiwi
+            model_path = other._model_path
+            model_note = other.model_note
+            warmup_error = other.warmup_error
+        with self._lock:
+            if self._kiwi is None and kiwi is not None:
+                self._kiwi = kiwi
+                self._model_path = model_path
+                self.model_note = model_note
+                self.warmup_error = None
+            elif self._kiwi is None and self._mode is GlueMode.KIWI and warmup_error:
+                self.warmup_error = warmup_error
+
     def clear_glossary(self) -> None:
         """용어집 근거와 로드 키를 **함께** 비운다.
 
@@ -201,7 +225,7 @@ class GlueEngine:
             targets = [paths]
         else:
             targets = list(paths)
-        key = tuple(str(target) for target in targets)
+        key = tuple((str(target), file_stamp(target)) for target in targets)
         with self._lock:
             if not force and key == self._glossary_key:
                 return self.glossary_words

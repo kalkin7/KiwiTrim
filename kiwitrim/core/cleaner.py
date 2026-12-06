@@ -38,7 +38,7 @@ from .storage import (
     file_sha256,
     file_stamp,
     make_backup,
-    read_bytes_verified,
+    read_bytes_with_identity,
     sha256_stable,
     write_bytes_atomic,
 )
@@ -156,10 +156,11 @@ class JobResult:
     staged: GlossaryStaging | None = None
     read_path: Path | None = None
     source_bytes: bytes | None = None
+    source_identity: tuple[int, int] | None = None
 
 
 def _prepare_line(line: str, opts: CleanOptions, stats: CleanStats) -> str:
-    prepared = line.strip() if opts.trim_lines else line
+    prepared = line.strip()
     if opts.collapse_spaces:
         prepared, count = _MULTI_SPACE.subn(" ", prepared)
         stats.space_collapses += count
@@ -174,9 +175,7 @@ def _post_process(text: str, opts: CleanOptions, stats: CleanStats) -> str:
     if opts.period_fix:
         result, count = _PERIOD_NO_SPACE.subn(r"\1 \2", result)
         stats.period_fixes += count
-    if opts.trim_lines:
-        result = result.strip()
-    return result
+    return result.strip()
 
 
 @dataclass
@@ -265,11 +264,19 @@ def _render_paragraph(
     stats.no_space_joins += sum(1 for flag in insertions if not flag)
 
     line = _post_process(joined, opts, stats)
+    if not opts.trim_lines and para.src_lines and line:
+        first_raw = lines[para.src_lines[0] - 1]
+        last_raw = lines[para.src_lines[-1] - 1]
+        leading = first_raw[: len(first_raw) - len(first_raw.lstrip())]
+        trailing = last_raw[len(last_raw.rstrip()) :]
+        line = leading + line + trailing
     if keep_indent and para.src_lines and line:
         # 세그먼터가 줄은 이미 strip해 두므로 원문 줄에서 들여쓰기를 직접 읽는다.
         # 원문에 들여쓰기가 없어도 최소 2칸을 둔다(다음 실행이 문단 경계를 알아보게).
-        indent = " " * max(lead_spaces(lines[para.src_lines[0] - 1]), 2)
-        line = indent + line
+        target_lead = max(lead_spaces(lines[para.src_lines[0] - 1]), 2)
+        existing_lead = lead_spaces(line)
+        if existing_lead < target_lead:
+            line = (" " * (target_lead - existing_lead)) + line
     return line, parts
 
 
@@ -467,6 +474,8 @@ def save_payload(
     lossy: bool = False,
     approved: str | None = None,
     protected: Collection[str] = (),
+    source_identity: tuple[int, int] | None = None,
+    source_bytes: bytes | None = None,
 ) -> Path:
     """미리보기에서 계산해 둔 바이트를 실제 파일로 저장한다.
 
@@ -485,6 +494,10 @@ def save_payload(
         raise StorageError("원본이 미리보기 이후에 바뀌었습니다. 미리보기를 다시 만들어 주세요.")
     if stamp is not None and file_stamp(src) != stamp:
         raise StorageError("원본이 미리보기 이후에 바뀌었습니다. 미리보기를 다시 만들어 주세요.")
+    if same and source_identity is not None and file_identity(src) != source_identity:
+        raise StorageError(
+            "원본 파일이 확인 이후에 바뀌었습니다. 미리보기를 다시 만들어 주세요."
+        )
     if lossy and same:
         raise StorageError("원본을 손실 없이 읽지 못해 덮어쓰지 않았습니다.")
     if same and not approved_ok:
@@ -500,13 +513,17 @@ def save_payload(
         # 발행 직전 확인: 대상이 바뀌지 않았는가 + 원본이 바뀌지 않았는가
         if _path_key(out_path) != expected:
             raise StorageError("저장 경로가 확인 이후에 바뀌었습니다. 저장하지 않았습니다.")
-        if same and source_digest is not None and file_sha256(src) != source_digest:
+        if same and source_identity is not None and file_identity(src) != source_identity:
+            raise StorageError(
+                "원본 파일이 확인 이후에 바뀌었습니다. 미리보기를 다시 만들어 주세요."
+            )
+        if same and source_digest is not None and sha256_stable(src, source_identity) != source_digest:
             raise StorageError(
                 "원본이 저장 직전에 바뀌었습니다. 미리보기를 다시 만들어 주세요(백업은 남겨 두었습니다)."
             )
 
     if same and opts.backup:
-        make_backup(src)
+        make_backup(src, data=source_bytes)
     write_bytes_atomic(
         out_path, payload, replace=same or approved_ok, verify=_verify
     )
@@ -761,7 +778,7 @@ def process_file(
     bound_source = source_key or _path_key(read_path)
     try:
         # 신원을 고정해 두었으면 **연 핸들**에서 확인하고 같은 핸들로 읽는다.
-        data = read_bytes_verified(read_path, source_identity)
+        data, resolved_identity = read_bytes_with_identity(read_path, source_identity)
     except StorageError as exc:
         return JobResult(src=src, status="error", message=str(exc))
 
@@ -802,7 +819,8 @@ def process_file(
         source_digest=digest,
         staged=staged,
         read_path=read_path,
-        source_bytes=data if write and opts.backup else None,
+        source_bytes=data if (write or keep_text) and opts.backup else None,
+        source_identity=resolved_identity,
     )
 
     if not write:

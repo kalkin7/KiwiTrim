@@ -75,6 +75,7 @@ class CleanWorker(threading.Thread):
             self._warmup()
         except Exception as exc:  # noqa: BLE001 - 워커는 어떤 예외도 UI로 넘긴다
             self._emit("fatal", message=f"Kiwi 준비 중 오류: {exc}")
+            return
 
         total = len(self.paths)
         for index, path in enumerate(self.paths, start=1):

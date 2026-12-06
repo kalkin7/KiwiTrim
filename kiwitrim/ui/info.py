@@ -79,7 +79,7 @@ class InfoDialog(tk.Toplevel):
         rows.append(("규칙", MODE_LABELS.get(result.mode_used, result.mode_used or "-")))
         if result.mode_reason:
             rows.append(("판정 이유", result.mode_reason))
-        if result.lossy:
+        if result.decode_lossy:
             rows.append(("주의", "원본 인코딩을 완전히 해석하지 못했습니다(일부 글자 손실 가능)."))
         if result.backup_path is not None:
             rows.append(("백업", result.backup_path.name))

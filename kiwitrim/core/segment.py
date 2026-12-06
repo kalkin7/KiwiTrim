@@ -56,7 +56,6 @@ class SegmentOptions:
     preserve_titles: bool = True
     slash_section: bool = True
     punct_max_cont_indent: int = 1
-    punct_new_para_indent: int = 2
 
 
 @dataclass
@@ -183,13 +182,11 @@ def _segment_layout(lines: list[str], opts: SegmentOptions) -> list[Para]:
             continue
         lead = lead_spaces(raw)
         is_section = opts.slash_section and stripped.startswith("///")
-        is_title = lead >= opts.layout_title_indent
+        is_title = opts.preserve_titles and lead >= opts.layout_title_indent
 
         if is_section or is_title:
             flush()
             kind = "section" if is_section else "title"
-            if is_title and not opts.preserve_titles:
-                kind = "body"
             paras.append(Para([stripped], [idx], kind))
         elif lead >= opts.layout_para_indent:
             flush()
@@ -235,6 +232,10 @@ def _segment_punct(lines: list[str], opts: SegmentOptions) -> list[Para]:
         if opts.slash_section and stripped.startswith("///"):
             flush()
             paras.append(Para([stripped], [idx], "section"))
+            continue
+        if opts.preserve_titles and lead_spaces(raw) >= opts.layout_title_indent:
+            flush()
+            paras.append(Para([stripped], [idx], "title"))
             continue
 
         if cur is None:

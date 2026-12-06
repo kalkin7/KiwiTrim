@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import queue
 import threading
 import tkinter as tk
@@ -41,6 +42,8 @@ class RuntimeDialog(tk.Toplevel):
         self.title("Kiwi 엔진 관리")
         self.transient(master.winfo_toplevel())
         self.resizable(True, False)
+        with contextlib.suppress(tk.TclError):
+            self.grab_set()
         self._events: queue.Queue[tuple[str, str, float]] = queue.Queue()
         self._worker: threading.Thread | None = None
         self._result: RuntimeInfo | None = None
@@ -109,7 +112,7 @@ class RuntimeDialog(tk.Toplevel):
 
         buttons = ttk.Frame(self, padding=(14, 0, 14, 12))
         buttons.pack(fill="x")
-        self.btn_close = ttk.Button(buttons, text="닫기", command=self.destroy)
+        self.btn_close = ttk.Button(buttons, text="닫기", command=self._request_close)
         self.btn_close.pack(side="right")
         self.btn_install = ttk.Button(buttons, text="내려받아 설치", command=self._install)
         self.btn_install.pack(side="right", padx=(0, 6))
@@ -119,7 +122,14 @@ class RuntimeDialog(tk.Toplevel):
         self._sync_combo(self.var_source.get())
         self._sync_controls()
         self._refresh(current)
-        self.bind("<Escape>", lambda _e: self.destroy())
+        self.protocol("WM_DELETE_WINDOW", self._request_close)
+        self.bind("<Escape>", lambda _e: self._request_close())
+
+    def _request_close(self) -> None:
+        if self._worker is not None and self._worker.is_alive():
+            self.var_detail.set("설치가 끝난 뒤에 닫을 수 있습니다.")
+            return
+        self.destroy()
 
     # ------------------------------------------------------------------ 상태
     def _sync_combo(self, value: str) -> None:

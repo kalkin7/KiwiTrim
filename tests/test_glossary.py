@@ -23,7 +23,7 @@ from kiwitrim.core.glossary import (
     read_glossary,
     write_glossary,
 )
-from kiwitrim.core.glue import GlueEngine
+from kiwitrim.core.glue import GlueEngine, GlueMode
 
 
 class _Token:
@@ -413,6 +413,49 @@ def test_load_glossary_handles_missing_file(tmp_path: Path) -> None:
     engine = GlueEngine()
     assert engine.load_glossary(tmp_path / "없음.txt") == 0
     assert engine.glossary_words == 0
+
+
+def test_engine_reloads_glossary_when_disk_file_changes(tmp_path: Path) -> None:
+    """같은 경로라도 디스크 용어집이 바뀌면(가져오기·미리보기 저장 등) 다시 읽는다."""
+    path = tmp_path / "series.txt"
+    write_glossary({"천마신교": "NNG"}, path)
+    engine = GlueEngine()
+
+    assert engine.load_glossary(path) == 1
+    assert engine._evidence == frozenset({"천마신교"})
+
+    merge_glossary(["암흑마교", "청월검법"], path)
+    assert engine.load_glossary(path) == 3
+    assert engine._evidence == frozenset({"천마신교", "암흑마교", "청월검법"})
+
+
+def test_engine_adopt_backend_shares_kiwi_without_mutating_cache(tmp_path: Path) -> None:
+    """fork된 미리보기 엔진에서 Kiwi 인스턴스만 이어받고 근거·캐시는 격리한다."""
+    parent = GlueEngine()
+    forked = parent.fork()
+    forked._kiwi = FakeKiwi()
+    forked.model_note = "모델 복사"
+    forked.set_lexicon({"협정서"})
+
+    parent.adopt_backend(forked)
+
+    assert parent.backend is forked.backend
+    assert parent.model_note == "모델 복사"
+    assert parent.lexicon_words == frozenset()
+    assert parent._cache == {}
+
+
+def test_set_mode_clears_stale_warmup_error_and_adopt_respects_mode() -> None:
+    """KIWI 외 모드로 바꾸면 이전 warmup_error가 비워지고, 비-KIWI 상태에서는 오류를 이어받지 않는다."""
+    parent = GlueEngine(GlueMode.KIWI.value)
+    parent.warmup_error = "이전 오류"
+    parent.set_mode(GlueMode.SPACE.value)
+    assert parent.warmup_error is None
+
+    forked = parent.fork()
+    forked.warmup_error = "실패"
+    parent.adopt_backend(forked)
+    assert parent.warmup_error is None
 
 
 def run_all() -> int:

@@ -36,21 +36,18 @@ $workDir     = Join-Path $root 'build\kiwitrim'
 $specDir     = Join-Path $root 'build'
 $exeName     = if ($Variant -eq 'full') { 'KiwiTrim-full' } else { 'KiwiTrim' }
 
-foreach ($path in @($entry, $icon, $splash)) {
+foreach ($path in @($entry, $icon, $splash, $notice)) {
     if (-not (Test-Path $path)) {
         throw "필요한 파일이 없습니다: $path (python tools/make_assets.py 를 먼저 실행하세요)"
     }
 }
 if ($Variant -eq 'full') {
-    # full 배포판은 일반어 사전과 출처 고지문이 **반드시** 들어가야 한다.
-    foreach ($required in @($lexicon, $notice)) {
+    # full 배포판은 일반어 사전과 메타·출처 고지문이 **반드시** 들어가야 한다.
+    foreach ($required in @($lexicon, $lexiconMeta, $notice)) {
         if (-not (Test-Path $required)) {
             throw "full 프로파일에 필요한 자산이 없습니다: $required (python tools/make_lexicon_asset.py <우리말샘 ZIP>)"
         }
     }
-} elseif (-not (Test-Path $lexicon)) {
-    Write-Host "경고: 포함된 일반어 사전이 없습니다($lexicon)." -ForegroundColor Yellow
-    Write-Host "      slim 프로파일은 사용자가 첫 실행 시 사전을 지정할 수 있습니다." -ForegroundColor Yellow
 }
 
 # _kiwipiepy.pyd 는 abi3 확장이라 python3.dll(stable ABI shim)에 의존한다.
@@ -152,6 +149,18 @@ if ($Variant -eq 'slim' -and $Mode -eq 'onedir') {
     $assetRoot = Join-Path $distDir (Join-Path $exeName '_internal\kiwitrim\assets')
     if (Test-Path (Join-Path $assetRoot 'urimalsaem_nouns.txt.gz')) {
         throw "slim 결과물에 일반어 사전이 들어갔습니다(첫 실행 다운로드로 바뀌어야 함): $assetRoot"
+    }
+}
+if ($Mode -eq 'onefile') {
+    $hasLexicon = (& python -c "import sys; from PyInstaller.archive.readers import CArchiveReader; r = CArchiveReader(sys.argv[1]); print('1' if any('urimalsaem_nouns.txt.gz' in k for k in r.toc) else '0')" $target).Trim()
+    if ($LASTEXITCODE -ne 0) {
+        throw "onefile 아카이브 검사 실패: $target"
+    }
+    if ($Variant -eq 'full' -and $hasLexicon -ne '1') {
+        throw "full onefile 결과물에 일반어 사전이 없습니다: $target"
+    }
+    if ($Variant -eq 'slim' -and $hasLexicon -ne '0') {
+        throw "slim onefile 결과물에 일반어 사전이 들어갔습니다: $target"
     }
 }
 $sizeMb = [math]::Round((Get-Item $target).Length / 1MB, 1)

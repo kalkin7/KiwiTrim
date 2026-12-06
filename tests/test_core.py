@@ -1299,6 +1299,147 @@ def test_missing_model_falls_back_without_crashing() -> None:
             sys.modules.pop("kiwipiepy_model", None)
 
 
+def test_preserve_titles_false_allows_continuation_join() -> None:
+    """preserve_titles=False면 4칸 이상 들여쓴 줄도 일반 문단처럼 다음 줄과 잇는다."""
+    lines = ["    제목처럼 보이는 첫 줄", " 이어지는 줄"]
+    opts = CleanOptions(
+        mode=Mode.LAYOUT.value,
+        glue_mode=GlueMode.SPACE.value,
+        preserve_titles=False,
+    )
+    res = clean_text("\n".join(lines), opts, _engine())
+    assert res.text == "제목처럼 보이는 첫 줄 이어지는 줄\n"
+
+    punct_res = clean_text(
+        "    문장이 끝나지 않\n은 줄",
+        CleanOptions(mode=Mode.PUNCT.value, glue_mode=GlueMode.SPACE.value, preserve_titles=False),
+        _engine(),
+    )
+    assert punct_res.text == "문장이 끝나지 않 은 줄\n"
+
+
+def test_trim_lines_false_preserves_whitespace() -> None:
+    """trim_lines=False면 모든 판정 모드에서 문단 바깥 여백을 유지하고 하이라이트를 보존한다."""
+    opts = CleanOptions(
+        mode=Mode.LAYOUT.value,
+        glue_mode=GlueMode.SPACE.value,
+        trim_lines=False,
+        collapse_spaces=False,
+        period_fix=False,
+        paragraph_blank=0,
+    )
+    res = clean_text("  첫 줄  \n 이어짐  \n\n  둘째 문단  \n", opts, _engine())
+    assert res.text == "  첫 줄 이어짐  \n  둘째 문단  \n"
+
+    kiwi_opts = CleanOptions(
+        mode=Mode.LAYOUT.value,
+        glue_mode=GlueMode.KIWI.value,
+        trim_lines=False,
+    )
+    kiwi_res = clean_text("  남  \n 자가 다가왔다.  \n", kiwi_opts, _engine(GlueMode.KIWI.value))
+    assert kiwi_res.text == "  남자가 다가왔다.  \n"
+    assert kiwi_res.highlights
+
+
+def test_list_backups_handles_brackets_and_numeric_order(tmp_path: Path) -> None:
+    """파일명에 `[` `]`가 있어도 백업을 찾고, 숫자 역순(.bak.10 > .bak.9 > .bak)으로 정렬한다."""
+    target = tmp_path / "[완결] 소설.txt"
+    target.write_text("v0", encoding="utf-8")
+    for idx in range(11):
+        target.write_text(f"v{idx}", encoding="utf-8")
+        make_backup(target)
+
+    backups = list_backups(target)
+    assert [p.name for p in backups] == [
+        "[완결] 소설.txt.bak.10",
+        *[f"[완결] 소설.txt.bak.{i}" for i in range(9, 0, -1)],
+        "[완결] 소설.txt.bak",
+    ]
+
+
+def test_restore_backup_is_atomic_and_creates_safety(tmp_path: Path, monkeypatch) -> None:
+    """복원 중 쓰기가 실패해도 대상 파일이 반쯤 덮어써지지 않는다."""
+    from kiwitrim.core import storage
+
+    target = tmp_path / "novel.txt"
+    target.write_text("current", encoding="utf-8")
+    bak = tmp_path / "novel.txt.bak"
+    bak.write_text("backup", encoding="utf-8")
+
+    real_write = storage.atomic_write_bytes
+    calls = 0
+
+    def fail_second(path: Path, data: bytes, **kwargs: object) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise StorageError("disk full")
+        real_write(path, data, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(storage, "atomic_write_bytes", fail_second)
+    _error_of(StorageError, lambda: restore_backup(bak, target))
+    assert target.read_text(encoding="utf-8") == "current"
+    assert (tmp_path / "novel.txt.before-restore").read_text(encoding="utf-8") == "current"
+
+
+def test_save_payload_verifies_source_identity_and_backs_up_source_bytes(tmp_path: Path) -> None:
+    """미리보기 저장은 source_identity·source_bytes를 받아 신원 불일치를 막고 확인 본을 백업한다."""
+    from kiwitrim.core.storage import file_identity
+
+    src = tmp_path / "novel.txt"
+    src.write_text("원본 내용", encoding="utf-8")
+    ident = file_identity(src)
+    digest = hashlib.sha256("원본 내용".encode()).hexdigest()
+    opts = CleanOptions(output_mode=OUTPUT_OVERWRITE, backup=True)
+
+    # 파일이 삭제 후 재생성되어 inode가 달라지면(내용이 같아도) 거부한다(inode 지원 OS)
+    if ident is not None:
+        src.unlink()
+        src.write_text("원본 내용", encoding="utf-8")
+        new_ident = file_identity(src)
+        if new_ident != ident:
+            _error_of(
+                StorageError,
+                lambda: save_payload(
+                    src,
+                    b"cleaned",
+                    opts,
+                    source_digest=digest,
+                    approved=destination_key(src),
+                    source_identity=ident,
+                    source_bytes="원본 내용".encode(),
+                ),
+            )
+            assert not (tmp_path / "novel.txt.bak").exists()
+            ident = new_ident
+
+    saved = save_payload(
+        src,
+        b"cleaned",
+        opts,
+        source_digest=digest,
+        approved=destination_key(src),
+        source_identity=ident,
+        source_bytes="원본 내용".encode(),
+    )
+    assert saved == src
+    assert src.read_bytes() == b"cleaned"
+    assert (tmp_path / "novel.txt.bak").read_bytes() == "원본 내용".encode()
+
+
+def test_list_backups_matches_case_insensitively_on_windows(tmp_path: Path) -> None:
+    """Windows 경로 대소문자가 달라도 기존 백업 파일을 찾는다."""
+    target = tmp_path / "Novel.txt"
+    target.write_text("v1", encoding="utf-8")
+    make_backup(target)
+
+    if os.name == "nt":
+        alt_case = tmp_path / "novel.txt"
+        assert [p.name for p in list_backups(alt_case)] == ["Novel.txt.bak"]
+    else:
+        assert [p.name for p in list_backups(target)] == ["Novel.txt.bak"]
+
+
 def run_all() -> int:
     tests = [(name, obj) for name, obj in sorted(globals().items()) if name.startswith("test_")]
     failures = 0

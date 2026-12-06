@@ -10,7 +10,7 @@ line-length = 100
 src = ["kiwitrim", "tests"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["kiwitrim", "core", "ui"]
+known-first-party = ["kiwitrim"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

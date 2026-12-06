@@ -120,3 +120,36 @@ def test_ensure_engine_reports_failure(monkeypatch) -> None:
 
     assert info is None
     assert "휠을 받지 못했습니다" in error
+
+
+def test_ensure_asset_force_redownloads_existing(tmp_path: Path, monkeypatch) -> None:
+    source1 = tmp_path / "source1.txt.gz"
+    with gzip.open(source1, "wt", encoding="utf-8") as handle:
+        handle.write("협정서\n")
+    digest1 = hashlib.sha256(source1.read_bytes()).hexdigest()
+    _point_lexicon_at(tmp_path, monkeypatch, source1, digest1)
+    lexicon.ensure_asset()
+
+    source2 = tmp_path / "source2.txt.gz"
+    with gzip.open(source2, "wt", encoding="utf-8") as handle:
+        handle.write("천마신교\n대설산\n")
+    digest2 = hashlib.sha256(source2.read_bytes()).hexdigest()
+    monkeypatch.setattr(lexicon, "asset_url", lambda: source2.as_uri())
+    monkeypatch.setattr(lexicon, "asset_sha256", lambda: digest2)
+
+    # force=False면 기존 유지, force=True면 다시 내려받는다
+    lexicon.ensure_asset(force=False)
+    words_keep, _ = lexicon.load_available()
+    assert words_keep == frozenset({"협정서"})
+
+    lexicon.ensure_asset(force=True)
+    words_new, _ = lexicon.load_available()
+    assert words_new == frozenset({"천마신교", "대설산"})
+
+
+def test_ensure_engine_raises_on_cancel(monkeypatch) -> None:
+    from kiwitrim.core.download import DownloadCancelled
+
+    monkeypatch.setattr(runtime, "resolve", lambda *_a, **_k: None)
+    with pytest.raises(DownloadCancelled):
+        runtime.ensure_engine(cancelled=lambda: True)

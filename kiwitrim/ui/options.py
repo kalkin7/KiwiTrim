@@ -21,6 +21,12 @@ from ..core.lexicon import build_from_zip, default_path, describe_available
 from ..core.segment import MODE_CHOICES, Mode
 from ..core.settings import AppSettings
 
+_MODE_HINTS: dict[str, str] = {
+    Mode.AUTO.value: "들여쓰기·문장부호 분포를 보고 규칙을 자동으로 고릅니다.",
+    Mode.LAYOUT.value: "들여쓰기 2칸으로 문단을 구분합니다(원본 서식 유지 파일용).",
+    Mode.PUNCT.value: "줄 끝 문장부호로 문장 경계를 판단합니다(일반 하드랩 파일용).",
+}
+
 
 class OptionsPanel(ttk.Frame):
     """정리 규칙과 저장 규칙을 편집한다."""
@@ -120,6 +126,7 @@ class OptionsPanel(ttk.Frame):
         combo.current(0)
         combo.pack(side="left", padx=(8, 12))
         combo.bind("<<ComboboxSelected>>", lambda _e: self._glue_selected(combo))
+        self._glue_combo = combo
         self.glue_status = ttk.Label(row, text="Kiwi 대기 중", foreground="#0b5cad")
         self.glue_status.pack(side="left")
 
@@ -364,8 +371,12 @@ class OptionsPanel(ttk.Frame):
 
     # ------------------------------------------------------------------ 상태
     def _notify(self) -> None:
+        self._sync_mode_hint()
         if self._on_change is not None:
             self._on_change()
+
+    def _sync_mode_hint(self) -> None:
+        self.set_mode_hint(_MODE_HINTS.get(self.var_mode.get(), ""))
 
     def set_glue_status(self, text: str, warn: bool = False) -> None:
         self.glue_status.configure(text=text, foreground="#b3261e" if warn else "#0b5cad")
@@ -395,10 +406,12 @@ class OptionsPanel(ttk.Frame):
         self.var_lexicon.set(settings.lexicon_path.strip())
         self._refresh_lexicon_status(settings.lexicon_path)
 
+        self._sync_combo(self._glue_combo, GLUE_MODE_CHOICES, settings.glue_mode)
         self._sync_combo(self._enc_combo, ENCODING_CHOICES, settings.out_encoding)
         self._sync_combo(self._nl_combo, NEWLINE_CHOICES, settings.out_newline)
         self._sync_combo(self._output_combo, OUTPUT_MODE_CHOICES, settings.output_mode)
         self._sync_dir_state()
+        self._sync_mode_hint()
 
     def _sync_combo(
         self,
