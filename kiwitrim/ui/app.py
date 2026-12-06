@@ -13,7 +13,11 @@ from ..core.cleaner import (
     OUTPUT_CUSTOM_DIR,
     OUTPUT_OVERWRITE,
     CleanOptions,
+    DestinationError,
     JobResult,
+    existing_destinations,
+    plan_destinations,
+    resolve_out_path,
     save_payload,
 )
 from ..core.glossary import migrate_legacy
@@ -286,6 +290,11 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
         return self.options.to_clean_options()
 
     def _on_option_change(self) -> None:
+        if self._busy:
+            self.status_var.set(
+                "진행 중에는 옵션을 바꿀 수 없습니다. 끝난 뒤 다시 시도해 주세요."
+            )
+            return
         self.engine.clear_cache()
         self._sync_engine_mode()
 
@@ -366,6 +375,27 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
         if opts.output_mode == OUTPUT_OVERWRITE and not messagebox.askyesno(
             "원본 덮어쓰기",
             "원본 파일을 덮어씁니다. 계속할까요?\n(백업 옵션이 켜져 있으면 .bak 파일을 먼저 만듭니다.)",
+            parent=self,
+        ):
+            return
+
+        # 실행 전에 저장 경로를 정규화해 본다: 다른 입력이나 서로 같은 경로를 덮어쓰면 안 된다.
+        try:
+            plan_destinations(paths, opts, allow_existing=True)
+        except DestinationError as exc:
+            messagebox.showerror(
+                "저장 경로 충돌",
+                f"{exc}\n\n파일 목록이나 저장 옵션(접미사·저장 폴더)을 조정해 주세요.",
+                parent=self,
+            )
+            return
+        existing = existing_destinations(paths, opts)
+        if existing and not messagebox.askyesno(
+            "이미 있는 파일",
+            f"이미 있는 정리본 {len(existing)}개를 덮어씁니다:\n"
+            + "\n".join(path.name for path in existing[:5])
+            + ("\n…" if len(existing) > 5 else "")
+            + "\n\n계속할까요?",
             parent=self,
         ):
             return
@@ -536,9 +566,27 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
         if result.payload is None:
             messagebox.showerror("저장", "저장할 데이터가 없습니다.", parent=self)
             return
-        opts = self._current_options()
+        # 미리보기는 **만들 때의 옵션**으로 저장한다(화면 옵션이 바뀌어도 바이트는 그대로).
+        opts = result.options or self._current_options()
+        out_path = resolve_out_path(result.src, opts)
+        allow_existing = False
+        if out_path != result.src and out_path.exists():
+            if not messagebox.askyesno(
+                "덮어쓰기 확인",
+                f"'{out_path.name}'이(가) 이미 있습니다. 덮어쓸까요?",
+                parent=self,
+            ):
+                return
+            allow_existing = True
         try:
-            out_path = save_payload(result.src, result.payload, opts)
+            out_path = save_payload(
+                result.src,
+                result.payload,
+                opts,
+                stamp=result.stamp,
+                lossy=result.decode_lossy,
+                allow_existing=allow_existing,
+            )
         except StorageError as exc:
             messagebox.showerror("저장 실패", str(exc), parent=self)
             return

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -21,11 +22,18 @@ from .encoding import (
     resolve_encoding,
     resolve_newline,
 )
-from .glossary import legacy_path, merge_glossary, prune_glossary, series_path
+from .glossary import (
+    GlossaryError,
+    legacy_path,
+    merge_glossary,
+    prune_glossary,
+    series_path,
+)
 from .glue import GlueEngine, GlueMode
-from .segment import Mode, SegmentOptions, segment
+from .segment import Mode, SegmentOptions, lead_spaces, segment
 from .storage import (
     StorageError,
+    file_stamp,
     make_backup,
     read_bytes,
     write_bytes_atomic,
@@ -129,9 +137,13 @@ class JobResult:
     mode_used: str = ""
     mode_reason: str = ""
     lossy: bool = False
+    decode_lossy: bool = False
     text_before: str = ""
     result: CleanResult | None = None
     payload: bytes | None = None
+    # 미리보기 저장 시 사용한 원본 지문과 옵션(오래된 결과·다른 옵션으로 저장하는 것을 막는다)
+    stamp: tuple[int, int] | None = None
+    options: CleanOptions | None = None
 
 
 def _prepare_line(line: str, opts: CleanOptions, stats: CleanStats) -> str:
@@ -155,6 +167,44 @@ def _post_process(text: str, opts: CleanOptions, stats: CleanStats) -> str:
     return result
 
 
+@dataclass
+class GlossaryStaging:
+    """용어집 변경을 메모리에 모아 두었다가 **텍스트 저장이 끝난 뒤** 반영한다.
+
+    미리보기(write=False)나 저장 실패가 디스크의 용어집을 바꾸지 않게 한다.
+    """
+
+    merges: dict[Path, set[str]] = field(default_factory=dict)
+    prunes: dict[Path, set[str]] = field(default_factory=dict)
+
+    def merge(self, path: Path, words: Iterable[str]) -> None:
+        bucket = self.merges.setdefault(path, set())
+        bucket.update(word for word in words if word)
+
+    def prune(self, path: Path, words: Iterable[str]) -> None:
+        bucket = self.prunes.setdefault(path, set())
+        bucket.update(word for word in words if word)
+
+    def words_for(self, path: Path) -> set[str]:
+        return set(self.merges.get(path, set()))
+
+    def commit(self) -> list[str]:
+        """디스크에 반영하고, 실패한 항목의 안내문을 돌려준다."""
+        notes: list[str] = []
+        for path, drop in self.prunes.items():
+            keep = self.merges.get(path, set())
+            try:
+                prune_glossary({word for word in drop if word not in keep}, path)
+            except GlossaryError as exc:
+                notes.append(str(exc))
+        for path, words in self.merges.items():
+            try:
+                merge_glossary(sorted(words), path)
+            except GlossaryError as exc:
+                notes.append(str(exc))
+        return notes
+
+
 def _junction_columns(text: str, parts: list[str]) -> list[int]:
     """접합점 위치를 찾는다. 원문 조각이 그대로 남아 있을 때만 계산된다."""
     columns: list[int] = []
@@ -166,6 +216,34 @@ def _junction_columns(text: str, parts: list[str]) -> list[int]:
         cursor = index + len(part)
         columns.append(cursor)
     return columns
+
+
+def _render_paragraph(
+    para,
+    lines: list[str],
+    opts: CleanOptions,
+    engine: GlueEngine,
+    stats: CleanStats,
+    keep_indent: bool,
+) -> tuple[str, list[str]]:
+    """문단 하나를 이어붙이고 후처리한다(들여쓰기 보존 포함).
+
+    `keep_indent`는 빈 줄 0 + 좌우 여백 삭제 조합에서만 켜진다. 문단 경계를
+    알려 줄 표시가 사라지면 두 번째 실행이 문단을 합쳐 버리기 때문이다.
+    """
+    parts = [_prepare_line(line, opts, stats) for line in para.lines]
+    joined, insertions = engine.glue(parts)
+    stats.junctions += len(insertions)
+    stats.space_joins += sum(1 for flag in insertions if flag)
+    stats.no_space_joins += sum(1 for flag in insertions if not flag)
+
+    line = _post_process(joined, opts, stats)
+    if keep_indent and para.src_lines:
+        # 세그먼터가 줄은 이미 strip해 두므로 원문 줄에서 들여쓰기를 직접 읽는다.
+        indent = " " * lead_spaces(lines[para.src_lines[0] - 1])
+        if indent and line:
+            line = indent + line
+    return line, parts
 
 
 def clean_text(
@@ -187,15 +265,12 @@ def clean_text(
     highlights: dict[int, list[int]] = {}
     blank = opts.normalized_blank()
     total = len(segmentation.paragraphs) or 1
+    # 빈 줄 0이면 문단 경계를 알려 줄 표시가 "들여쓰기"뿐이다. 그것마저 지우면
+    # 두 번째 실행이 문단을 이어 붙인다(멱등성 깨짐) → 첫 줄 여백은 남긴다.
+    keep_indent = blank == 0 and opts.trim_lines
 
     for index, para in enumerate(segmentation.paragraphs):
-        parts = [_prepare_line(line, opts, stats) for line in para.lines]
-        joined, insertions = engine.glue(parts)
-        stats.junctions += len(insertions)
-        stats.space_joins += sum(1 for flag in insertions if flag)
-        stats.no_space_joins += sum(1 for flag in insertions if not flag)
-
-        line = _post_process(joined, opts, stats)
+        line, parts = _render_paragraph(para, lines, opts, engine, stats, keep_indent)
         if len(parts) > 1:
             columns = _junction_columns(line, parts)
             if columns:
@@ -235,10 +310,105 @@ def resolve_out_path(src: Path, opts: CleanOptions) -> Path:
     return src.with_name(name)
 
 
-def save_payload(src: Path, payload: bytes, opts: CleanOptions) -> Path:
-    """미리보기에서 계산해 둔 바이트를 실제 파일로 저장한다."""
+@dataclass(frozen=True)
+class Destination:
+    """입력 하나의 정규화된 저장 경로."""
+
+    src: Path
+    out_path: Path
+
+
+class DestinationError(RuntimeError):
+    """저장 경로가 다른 입력이나 서로 충돌할 때(실행 전에 막는다)."""
+
+
+def _path_key(path: Path) -> str:
+    """경로 비교용 키(Windows는 대소문자를 구분하지 않는다)."""
+    return os.path.normcase(os.path.abspath(str(path)))
+
+
+def plan_destinations(
+    sources: list[Path],
+    opts: CleanOptions,
+    *,
+    allow_existing: bool = False,
+) -> list[Destination]:
+    """저장 경로를 미리 계산하고 **덮어쓰기 사고**를 막는다.
+
+    - 서로 다른 입력이 같은 저장 경로를 쓰면 실행하지 않는다
+    - 저장 경로가 이번 목록의 다른 입력과 같으면 실행하지 않는다
+    - 접미사가 비어 원본과 같은 경로가 되면(덮어쓰기 모드 제외) 실행하지 않는다
+    - 이미 있는 파일은 allow_existing=False면 실행하지 않는다
+    """
+    inputs = {_path_key(path): path for path in sources}
+    planned: dict[str, Path] = {}
+    result: list[Destination] = []
+    for src in sources:
+        out_path = resolve_out_path(src, opts)
+        out_key = _path_key(out_path)
+        src_key = _path_key(src)
+        other_input = inputs.get(out_key)
+        if out_key != src_key and other_input is not None:
+            raise DestinationError(
+                f"'{src.name}'의 저장 경로가 목록의 다른 입력 파일과 같습니다: {out_path}"
+            )
+        if out_key == src_key and opts.output_mode != OUTPUT_OVERWRITE:
+            raise DestinationError(
+                f"'{src.name}'의 저장 경로가 원본과 같습니다. "
+                "파일명 접미사나 저장 폴더를 확인해 주세요."
+            )
+        previous = planned.get(out_key)
+        if previous is not None and _path_key(previous) != src_key:
+            raise DestinationError(
+                f"'{src.name}'와 '{previous.name}'의 저장 경로가 같습니다: {out_path}"
+            )
+        planned[out_key] = src
+        if (
+            not allow_existing
+            and out_key != src_key
+            and opts.output_mode != OUTPUT_OVERWRITE
+            and out_path.exists()
+        ):
+            raise DestinationError(f"'{out_path.name}'이(가) 이미 있습니다: {out_path}")
+        result.append(Destination(src=src, out_path=out_path))
+    return result
+
+
+def existing_destinations(sources: list[Path], opts: CleanOptions) -> list[Path]:
+    """이미 존재하는 저장 경로 목록(실행 전 확인 대화상자용)."""
+    found: list[Path] = []
+    for src in sources:
+        out_path = resolve_out_path(src, opts)
+        if _path_key(out_path) == _path_key(src):
+            continue
+        if out_path.exists():
+            found.append(out_path)
+    return found
+
+
+def save_payload(
+    src: Path,
+    payload: bytes,
+    opts: CleanOptions,
+    *,
+    stamp: tuple[int, int] | None = None,
+    lossy: bool = False,
+    allow_existing: bool = False,
+) -> Path:
+    """미리보기에서 계산해 둔 바이트를 실제 파일로 저장한다.
+
+    `stamp`를 주면 그 시점 이후 원본이 바뀌지 않았는지 먼저 확인한다
+    (오래된 미리보기로 원본을 덮어쓰는 사고를 막는다).
+    """
     out_path = resolve_out_path(src, opts)
-    if out_path == src and opts.backup:
+    same = _path_key(out_path) == _path_key(src)
+    if stamp is not None and file_stamp(src) != stamp:
+        raise StorageError("원본이 미리보기 이후에 바뀌었습니다. 미리보기를 다시 만들어 주세요.")
+    if lossy and same:
+        raise StorageError("원본을 손실 없이 읽지 못해 덮어쓰지 않았습니다.")
+    if not same and out_path.exists() and not allow_existing:
+        raise StorageError(f"{out_path.name}이(가) 이미 있습니다. 덮어쓰지 않았습니다.")
+    if same and opts.backup:
         make_backup(src)
     write_bytes_atomic(out_path, payload)
     return out_path
@@ -249,25 +419,30 @@ def _series_glossary(src: Path, opts: CleanOptions) -> Path:
     return series_path(src, opts.series_scope)
 
 
-def _apply_style_corpus(src: Path, opts: CleanOptions, engine: GlueEngine) -> None:
+def _apply_style_corpus(
+    src: Path,
+    opts: CleanOptions,
+    engine: GlueEngine,
+    staged: GlossaryStaging,
+) -> None:
     """learn_style 옵션이면 시리즈 텍스트로 작가 표기를 학습시킨다.
 
     순서가 중요하다: 일반어 사전을 먼저 연결해야, 고유어 수집에서 **일반어를 걸러낼** 수 있다.
     (용어집 = 시리즈별 고유어 전담, 사전 = 일반어 전담)
+    디스크의 용어집은 건드리지 않는다(변경은 `staged`에만 쌓인다).
     """
     if not opts.learn_style:
         engine.set_corpus(None)
         engine.set_lexicon(())
         engine.set_glossary(())
         return
-    path = opts.lexicon_path.strip()
-    words, source = lexicon.load_available(path)
+    words, source = lexicon.load_available(opts.lexicon_path.strip())
     engine.set_lexicon(words, source)
     series = _series_glossary(src, opts)
-    sources = [series, legacy_path()]
-    if engine.lexicon_words and prune_glossary(engine.lexicon_words, series):
-        engine.load_glossary(sources, force=True)  # 시리즈 용어집에서 일반어를 덜어낸다
-    engine.load_glossary(sources)
+    if engine.lexicon_words:
+        # 일반어는 사전이 담당하므로 용어집에서 덜어낸다(실제 삭제는 저장 성공 후).
+        staged.prune(series, engine.lexicon_words)
+    engine.load_glossary([series, legacy_path()])
     suffixes = ("-cleaned", opts.normalized_suffix())
     with contextlib.suppress(OSError):
         index = corpus_for_scope(
@@ -278,29 +453,76 @@ def _apply_style_corpus(src: Path, opts: CleanOptions, engine: GlueEngine) -> No
         engine.set_corpus(index)
         if not index.terms_harvested:
             index.terms_harvested = True
-            _harvest_terms(index, engine, series)
+            terms = _harvest_terms(index, engine)
+            if terms:
+                staged.merge(series, terms)
+                engine.extend_glossary(terms)  # 같은 배치의 다음 파일에도 근거로 반영
 
 
-def _harvest_terms(index, engine: GlueEngine, series: Path) -> int:
+def _harvest_terms(index, engine: GlueEngine) -> list[str]:
     """책에서 굳어진 **고유어**만 시리즈 용어집에 등재한다(일반어는 사전이 담당)."""
     backend = engine.backend
     if backend is None:
-        return 0
+        return []
     terms = harvest_terms(index, backend, general_words=engine.lexicon_words)
-    if not terms:
-        return 0
-    added, _total = merge_glossary(terms, series)
-    if added:
-        engine.load_glossary([series, legacy_path()], force=True)
-    return added
+    return sorted(terms)
 
 
-def _record_glossary(engine: GlueEngine, series: Path) -> list[str]:
-    """이번 파일에서 확인된 **고유어**를 시리즈 용어집에 누적한다."""
+def _record_glossary(engine: GlueEngine, series: Path, staged: GlossaryStaging) -> list[str]:
+    """이번 파일에서 확인된 **고유어**를 시리즈 용어집에 누적한다(메모리에만)."""
     learned = [word for word in engine.take_learned_words() if word not in engine.lexicon_words]
     if learned:
-        merge_glossary(learned, series)
+        staged.merge(series, learned)
     return learned
+
+
+def _encode_clean(
+    clean: CleanResult,
+    opts: CleanOptions,
+    decoded: DecodedText,
+) -> tuple[bytes, str, str, bool]:
+    """(payload, encoding, 안내문, 저장 인코딩 변경 여부)를 만든다."""
+    encoding = resolve_encoding(opts.out_encoding, decoded)
+    newline = resolve_newline(opts.out_newline, decoded)
+    try:
+        return encode_text(clean.text, encoding, newline), encoding, "", False
+    except EncodingError as exc:
+        payload = encode_text(clean.text, ENCODING_UTF8, newline)
+        return payload, ENCODING_UTF8, f"{exc} UTF-8로 저장했습니다.", True
+
+
+def _write_and_commit(
+    result: JobResult,
+    payload: bytes,
+    staged: GlossaryStaging,
+    opts: CleanOptions,
+    note: str,
+) -> None:
+    """손실 방지 확인 → 백업 → 원자 저장 → 용어집 반영."""
+    src = result.src
+    out_path = result.out_path or src
+    in_place = _path_key(out_path) == _path_key(src)
+    if result.decode_lossy and in_place:
+        result.status = "error"
+        result.message = (
+            "원본을 손실 없이 읽지 못했습니다(인코딩 판정 실패). 원본을 덮어쓰지 않았습니다. "
+            "'원본과 동일' 대신 저장 인코딩을 직접 지정해 다시 시도해 주세요."
+        )
+        return
+
+    try:
+        if in_place and opts.backup:
+            result.backup_path = make_backup(src)
+        write_bytes_atomic(out_path, payload)
+    except StorageError as exc:
+        result.status = "error"
+        result.message = str(exc)
+        return
+
+    notes = staged.commit()
+    result.status = "ok"
+    if notes:
+        result.message = " ".join([note, *notes]) if note else " ".join(notes)
 
 
 def process_file(
@@ -312,32 +534,29 @@ def process_file(
     keep_text: bool = False,
     progress: ProgressFn | None = None,
 ) -> JobResult:
-    """파일 하나를 읽어 정리하고(옵션에 따라) 저장한다."""
+    """파일 하나를 읽어 정리하고(옵션에 따라) 저장한다.
+
+    - 손실 있는 디코드(원본 인코딩 판정 실패)는 **원본 덮어쓰기를 거부**한다.
+    - 용어집 변경은 메모리에 모아 두었다가 텍스트 저장이 성공한 뒤에 반영한다.
+    """
+    stamp = file_stamp(src)
     try:
         data = read_bytes(src)
     except StorageError as exc:
         return JobResult(src=src, status="error", message=str(exc))
 
     decoded: DecodedText = decode_bytes(data)
-    showed_warning = decoded.lossy
+    out_path = resolve_out_path(src, opts)
+    staged = GlossaryStaging()
 
-    _apply_style_corpus(src, opts, engine)
+    _apply_style_corpus(src, opts, engine, staged)
     clean = clean_text(decoded.text, opts, engine, progress)
     if opts.learn_style:
-        _record_glossary(engine, _series_glossary(src, opts))
+        series = _series_glossary(src, opts)
+        _record_glossary(engine, series, staged)
+        engine.extend_glossary(staged.words_for(series))
 
-    encoding = resolve_encoding(opts.out_encoding, decoded)
-    newline = resolve_newline(opts.out_newline, decoded)
-    note = ""
-    try:
-        payload = encode_text(clean.text, encoding, newline)
-    except EncodingError as exc:
-        encoding = ENCODING_UTF8
-        payload = encode_text(clean.text, encoding, newline)
-        note = f"{exc} UTF-8로 저장했습니다."
-        showed_warning = True
-
-    out_path = resolve_out_path(src, opts)
+    payload, encoding, note, encoding_changed = _encode_clean(clean, opts, decoded)
     result = JobResult(
         src=src,
         out_path=out_path,
@@ -348,28 +567,22 @@ def process_file(
         stats=clean.stats,
         mode_used=clean.mode_used,
         mode_reason=clean.mode_reason,
-        lossy=showed_warning,
+        lossy=decoded.lossy or encoding_changed,
+        decode_lossy=decoded.lossy,
         message=note,
         text_before=decoded.text if keep_text else "",
         result=clean if keep_text else None,
         payload=payload if keep_text else None,
+        stamp=stamp,
+        options=opts,
     )
 
     if not write:
         result.status = "skipped"
-        result.message = note or "미리보기만 계산했습니다."
+        result.message = note or "미리보기만 계산했습니다(용어집은 저장하지 않았습니다)."
         return result
 
-    try:
-        if out_path == src and opts.backup:
-            result.backup_path = make_backup(src)
-        write_bytes_atomic(out_path, payload)
-    except StorageError as exc:
-        result.status = "error"
-        result.message = str(exc)
-        return result
-
-    result.status = "ok"
-    if clean.stats.junctions == 0:
-        result.message = note or "이어붙일 줄이 없었습니다."
+    _write_and_commit(result, payload, staged, opts, note)
+    if result.status == "ok" and not result.message and clean.stats.junctions == 0:
+        result.message = "이어붙일 줄이 없었습니다."
     return result

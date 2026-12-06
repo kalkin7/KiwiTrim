@@ -1,6 +1,10 @@
-"""파일 읽기/쓰기, 백업, 되돌리기.
+"""파일 읽기/쓰기, 백업, 되돌리기, 파일 잠금.
 
-원본을 절대 잃지 않도록 모든 쓰기는 임시 파일 → 교체 방식으로 처리한다.
+원본을 절대 잃지 않도록 모든 쓰기는 **고유한 임시 파일** → 교체 방식으로 처리한다.
+임시 파일 이름이 고정이면 두 인스턴스가 동시에 쓸 때 서로의 임시 파일을 덮어쓴다.
+
+용어집·설정처럼 read-modify-write가 필요한 파일은 `FileLock`으로 직렬화한다
+(프로세스 안은 threading 락, 프로세스 밖은 OS 파일 잠금).
 """
 
 from __future__ import annotations
@@ -8,11 +12,22 @@ from __future__ import annotations
 import contextlib
 import os
 import shutil
+import tempfile
+import threading
+import time
 from pathlib import Path
+from typing import IO, Self
 
 TEMP_SUFFIX = ".kiwitrim-tmp"
 BACKUP_SUFFIX = ".bak"
 RESTORE_SAFETY_SUFFIX = ".before-restore"
+LOCK_SUFFIX = ".lock"
+
+LOCK_TIMEOUT = 10.0
+LOCK_POLL = 0.05
+
+# 같은 프로세스 안의 스레드끼리는 OS 잠금보다 먼저 직렬화한다.
+_PROCESS_LOCK = threading.RLock()
 
 
 class StorageError(RuntimeError):
@@ -26,19 +41,135 @@ def read_bytes(path: Path) -> bytes:
         raise StorageError(f"{path.name} 읽기 실패: {exc.strerror or exc}") from exc
 
 
-def write_bytes_atomic(path: Path, data: bytes) -> None:
-    """같은 폴더의 임시 파일에 쓴 뒤 원자적으로 교체한다."""
-    tmp = path.with_name(path.name + TEMP_SUFFIX)
+def file_stamp(path: Path) -> tuple[int, int] | None:
+    """(크기, 수정시각 ns). 없으면 None. 원본이 바뀌었는지 비교할 때 쓴다."""
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_bytes(data)
+        info = path.stat()
+    except OSError:
+        return None
+    return (info.st_size, info.st_mtime_ns)
+
+
+def _temp_beside(path: Path) -> Path:
+    """대상과 같은 폴더에 **고유한** 임시 파일을 만든다."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, name = tempfile.mkstemp(
+        dir=str(path.parent),
+        prefix=f".{path.name}.",
+        suffix=TEMP_SUFFIX,
+    )
+    os.close(handle)
+    return Path(name)
+
+
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    """같은 폴더의 고유한 임시 파일에 쓴 뒤 원자적으로 교체한다."""
+    tmp: Path | None = None
+    try:
+        tmp = _temp_beside(path)
+        with tmp.open("wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(tmp, path)
+        tmp = None
     except OSError as exc:
-        with contextlib.suppress(OSError):
-            tmp.unlink(missing_ok=True)
         raise StorageError(f"{path.name} 저장 실패: {exc.strerror or exc}") from exc
+    finally:
+        if tmp is not None:
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
 
 
+def atomic_write_text(path: Path, text: str) -> None:
+    """UTF-8 텍스트를 원자적으로 저장한다(개행은 변환하지 않는다)."""
+    atomic_write_bytes(path, text.encode("utf-8"))
+
+
+# 이전 이름 유지(호출부가 여러 곳이다).
+write_bytes_atomic = atomic_write_bytes
+
+
+# ------------------------------------------------------------------ 파일 잠금
+if os.name == "nt":  # pragma: no cover - 플랫폼 분기
+    import msvcrt
+
+    def _lock_handle(handle: IO[bytes]) -> None:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+
+    def _unlock_handle(handle: IO[bytes]) -> None:
+        with contextlib.suppress(OSError, ValueError):
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+
+else:  # pragma: no cover - 플랫폼 분기
+    import fcntl
+
+    def _lock_handle(handle: IO[bytes]) -> None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def _unlock_handle(handle: IO[bytes]) -> None:
+        with contextlib.suppress(OSError, ValueError):
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+class FileLock:
+    """대상 파일 옆 `.lock` 파일로 read-modify-write 구간을 직렬화한다.
+
+    시간 제한이 있다(기본 10초). 잠금을 못 잡으면 예외로 알린다 —
+    조용히 기다리다 사용자가 멈춘 것처럼 보이는 상황을 만들지 않는다.
+    """
+
+    def __init__(self, target: Path, timeout: float = LOCK_TIMEOUT) -> None:
+        self.target = target
+        self.path = target.with_name(target.name + LOCK_SUFFIX)
+        self.timeout = max(0.0, timeout)
+        self._handle: IO[bytes] | None = None
+
+    def __enter__(self) -> Self:
+        deadline = time.monotonic() + self.timeout
+        if not _PROCESS_LOCK.acquire(timeout=self.timeout):
+            raise StorageError(
+                f"{self.target.name}을(를) 다른 작업이 사용 중입니다. 잠시 뒤 다시 시도해 주세요."
+            )
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            handle = self.path.open("a+b")
+            if handle.seek(0, os.SEEK_END) == 0:
+                handle.write(b"\0")  # 0바이트 파일은 잠금 구간이 없다
+                handle.flush()
+            while True:
+                try:
+                    _lock_handle(handle)
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        handle.close()
+                        raise StorageError(
+                            f"{self.target.name}을(를) 다른 인스턴스가 사용 중입니다. "
+                            "잠시 뒤 다시 시도해 주세요."
+                        ) from None
+                    time.sleep(LOCK_POLL)
+                    continue
+                self._handle = handle
+                return self
+        except BaseException:
+            _PROCESS_LOCK.release()
+            raise
+
+    def __exit__(self, *exc_info: object) -> None:
+        handle = self._handle
+        self._handle = None
+        try:
+            if handle is not None:
+                _unlock_handle(handle)
+                with contextlib.suppress(OSError):
+                    handle.close()
+        finally:
+            _PROCESS_LOCK.release()
+
+
+# --------------------------------------------------------------------- 백업
 def backup_name(path: Path, index: int) -> Path:
     """0이면 .bak, 이후는 .bak.1 부터."""
     name = f"{path.name}{BACKUP_SUFFIX}"
