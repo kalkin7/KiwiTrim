@@ -6,6 +6,8 @@ pytest가 있으면 `python -m pytest tests` 로, 없으면
 
 from __future__ import annotations
 
+import hashlib
+import os
 import subprocess
 import sys
 import tempfile
@@ -293,6 +295,150 @@ def test_blank_zero_keeps_paragraph_boundary(tmp_path: Path) -> None:
 
 
 # ------------------------------------------------------------------- storage
+def test_plan_destinations_rejects_path_like_suffix(tmp_path: Path) -> None:
+    """접미사로 저장 폴더를 벗어나는 경로를 만들 수 없다."""
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    src = tmp_path / "01권.txt"
+    src.write_text("가\n", encoding="utf-8")
+    opts = CleanOptions(
+        output_mode="custom_dir", out_dir=str(out_dir), suffix="/../../Other"
+    )
+
+    message = _error_of(DestinationError, lambda: plan_destinations([src], opts))
+    assert "접미사" in message
+
+
+def test_save_payload_requires_in_place_confirmation(tmp_path: Path) -> None:
+    """원본과 같은 경로에 쓰려면 명시적 확인이 필요하다."""
+    src = tmp_path / "01권.txt"
+    src.write_text("가\n", encoding="utf-8")
+    opts = CleanOptions(output_mode=OUTPUT_OVERWRITE, backup=False)
+
+    _error_of(StorageError, lambda: save_payload(src, b"new", opts))
+    saved = save_payload(src, b"new", opts, confirm_in_place=True)
+
+    assert saved == src
+    assert src.read_bytes() == b"new"
+
+
+def test_save_payload_detects_same_size_content_change(tmp_path: Path) -> None:
+    """크기·수정시각이 같아도 내용이 바뀌면 저장하지 않는다(sha256 지문)."""
+    src = tmp_path / "01권.txt"
+    src.write_text("가나", encoding="utf-8")
+    digest = hashlib.sha256(src.read_bytes()).hexdigest()
+    stamp = (src.stat().st_size, src.stat().st_mtime_ns)
+    src.write_text("다라", encoding="utf-8")
+    os.utime(src, ns=(stamp[1], stamp[1]))  # mtime까지 되돌려 지문만 남긴다
+
+    message = _error_of(
+        StorageError,
+        lambda: save_payload(
+            src,
+            b"new",
+            CleanOptions(output_mode=OUTPUT_OVERWRITE),
+            stamp=stamp,
+            source_digest=digest,
+            confirm_in_place=True,
+        ),
+    )
+    assert "바뀌었" in message
+    assert src.read_text(encoding="utf-8") == "다라"
+
+
+def test_process_file_does_not_overwrite_existing_without_permission(
+    tmp_path: Path,
+) -> None:
+    """저장 시점에도 기존 파일을 사용자 확인 없이 덮어쓰지 않는다."""
+    src = tmp_path / "01권.txt"
+    src.write_text("가\n", encoding="utf-8")
+    target = tmp_path / "01권-cleaned.txt"
+    target.write_text("예전\n", encoding="utf-8")
+
+    result = process_file(src, CleanOptions(), _engine())
+
+    assert result.status == "error"
+    assert target.read_text(encoding="utf-8") == "예전\n"
+
+    allowed = process_file(src, CleanOptions(), _engine(), allow_existing=True)
+    assert allowed.status == "ok"
+    assert target.read_text(encoding="utf-8") != "예전\n"
+
+
+def test_glossary_failure_does_not_lose_saved_text(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """용어집 저장이 실패해도 이미 저장한 텍스트를 실패로 되돌리지 않는다."""
+    from kiwitrim.core import cleaner
+    from kiwitrim.core.glossary import GlossaryError
+
+    src = tmp_path / "01권.txt"
+    src.write_text("가나\n", encoding="utf-8")
+
+    def fake_record(engine, series, staged):
+        staged.merge(series, {"천마신교"})
+        return ["천마신교"]
+
+    def boom(*_args, **_kwargs):
+        raise GlossaryError("용어집을 잠그지 못했습니다")
+
+    monkeypatch.setattr(cleaner, "_record_glossary", fake_record)
+    monkeypatch.setattr(cleaner, "merge_glossary", boom)
+
+    result = process_file(src, CleanOptions(learn_style=True), _engine())
+
+    assert result.status == "ok"
+    assert (tmp_path / "01권-cleaned.txt").exists()
+    assert "잠그지" in result.message
+
+
+def test_preview_does_not_mark_terms_harvested(tmp_path: Path) -> None:
+    """미리보기는 수집 완료 표시를 남기지 않는다(나중 저장에서 다시 등재되게)."""
+    from kiwitrim.core import cleaner
+    from kiwitrim.core.corpus import clear_cache, corpus_for_scope
+
+    clear_cache()
+    folder = tmp_path / "book"
+    folder.mkdir()
+    src = folder / "01권.txt"
+    src.write_text("머리 천마 꼬리\n", encoding="utf-8")
+    engine = _engine()
+    engine.set_corpus(None)
+
+    cleaner._apply_style_corpus(
+        src, CleanOptions(learn_style=True), engine, cleaner.GlossaryStaging(), persist=False
+    )
+
+    assert corpus_for_scope(src).terms_harvested is False
+
+
+def test_set_mode_clears_cached_joins() -> None:
+    """판정 방식을 바꾸면 캐시된 접합 결과를 쓰지 않는다."""
+    engine = _engine()
+    assert engine.glue(["가", "나"])[0] == "가 나"
+
+    engine.set_mode(GlueMode.NOSPACE.value)
+
+    assert engine.glue(["가", "나"])[0] == "가나"
+
+
+def test_blank_zero_without_indent_keeps_boundary() -> None:
+    """들여쓰기가 없는 원문이라도 빈 줄 0이면 문단 표시를 남긴다(2패스 동일)."""
+    text = "첫 문단\n\n새 문단\n"
+    opts = CleanOptions(
+        mode=Mode.LAYOUT.value,
+        glue_mode=GlueMode.SPACE.value,
+        paragraph_blank=0,
+    )
+    engine = _engine()
+
+    first = clean_text(text, opts, engine).text
+    second = clean_text(first, opts, engine).text
+
+    assert first == second
+    assert first.startswith("  첫 문단")
+
+
 def test_backup_rotation_and_restore() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         target = Path(tmp) / "a.txt"

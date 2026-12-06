@@ -78,21 +78,38 @@ def run(argv: list[str] | None = None) -> int:
 
         words, source = lexicon.load_available()
         bundled = lexicon.bundled_path()
+        # 실제로 배포되는 자산은 사용자 사전과 **별도로** 검증한다(사용자 사전이 가려서는 안 된다).
+        bundled_words, bundled_source = lexicon.load_available("", bundled=bundled)
         report["lexicon"] = {
             "source": source,
             "words": len(words),
             "bundled_exists": bundled.is_file(),
+            "bundled_source": bundled_source,
+            "bundled_words": len(bundled_words),
             "bundled_meta": lexicon.bundled_info(),
         }
 
         # 포함 자산은 제품의 일부다. 없거나 읽을 수 없으면 성공(0)으로 끝내지 않는다.
-        problems: list[str] = report.setdefault("problems", [])  # type: ignore[assignment]
+        saved = report.setdefault("problems", [])
+        problems: list[str] = saved if isinstance(saved, list) else []
+        report["problems"] = problems
         if not bundled.is_file():
             problems.append(f"포함된 일반어 사전이 없습니다: {bundled}")
-        elif not words:
-            problems.append(f"포함된 일반어 사전을 읽지 못했습니다({source}): {bundled}")
-        if not (bundled.parent / "NOTICE_urimalsaem.txt").is_file():
-            problems.append("우리말샘 출처 고지문(NOTICE_urimalsaem.txt)이 없습니다")
+        elif not bundled_words:
+            problems.append(f"포함된 일반어 사전을 읽지 못했습니다({bundled_source}): {bundled}")
+        elif len(bundled_words) < 100_000:
+            problems.append(
+                f"포함된 일반어 사전이 너무 적습니다({len(bundled_words):,}개): {bundled}"
+            )
+        notice = bundled.parent / "NOTICE_urimalsaem.txt"
+        try:
+            notice_text = notice.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            notice_text = ""
+        if not notice_text.strip():
+            problems.append(f"우리말샘 출처 고지문이 없거나 비어 있습니다: {notice}")
+        elif "우리말샘" not in notice_text:
+            problems.append(f"출처 고지문에 출처(우리말샘)가 적혀 있지 않습니다: {notice}")
 
         from .core.glossary import default_path as glossary_path
         from .core.glossary import migrate_legacy, program_dir, read_glossary, series_dir

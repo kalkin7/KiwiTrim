@@ -80,12 +80,21 @@ def _read_archive(path: Path) -> frozenset[str]:
 
 
 def parse_words(text: str) -> frozenset[str]:
-    """한 줄 한 단어 목록을 집합으로 바꾼다(형식이 흐트러져도 견딤)."""
+    """한 줄 한 단어 목록을 집합으로 바꾼다.
+
+    - `#`으로 시작하는 줄은 주석으로 건너뛴다.
+    - 한 줄에 여러 조각이 있으면 형식이 깨진 줄로 보고 건너뛴다(한 줄 = 한 단어 계약).
+    - 한글 2자 이상만 받는다.
+    """
     words: set[str] = set()
     for line in text.splitlines():
-        for piece in line.split():
-            if _HANGUL.match(piece):
-                words.add(piece)
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if len(stripped.split()) != 1:
+            continue
+        if _HANGUL.match(stripped):
+            words.add(stripped)
     return frozenset(words)
 
 
@@ -239,7 +248,7 @@ def load(path: Path | None = None) -> frozenset[str]:
     if cached is not None and cached[0] == stamp:
         return cached[1]
     try:
-        words = frozenset(target.read_text(encoding="utf-8").split())
+        words = parse_words(target.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError):
         return frozenset()
     _CACHE[target] = (stamp, words)

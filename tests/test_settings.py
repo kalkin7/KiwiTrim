@@ -81,3 +81,14 @@ def test_broken_json_falls_back_to_defaults(tmp_path: Path, monkeypatch) -> None
     settings_path().write_text("{not json", encoding="utf-8")
 
     assert AppSettings.load().mode == "auto"
+
+
+def test_invalid_utf8_settings_do_not_abort_startup(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """읽을 수 없는 설정 파일(깨진 바이트)도 기본값으로 대체한다."""
+    monkeypatch.setenv("KIWITRIM_HOME", str(tmp_path))
+    settings_path().parent.mkdir(parents=True, exist_ok=True)
+    settings_path().write_bytes(b"\xff\xfe\x00bad")
+
+    assert AppSettings.load().mode == "auto"

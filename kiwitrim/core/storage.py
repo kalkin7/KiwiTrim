@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import shutil
 import tempfile
@@ -48,6 +49,21 @@ def file_stamp(path: Path) -> tuple[int, int] | None:
     except OSError:
         return None
     return (info.st_size, info.st_mtime_ns)
+
+
+def file_sha256(path: Path) -> str | None:
+    """파일 내용의 sha256. 없거나 읽을 수 없으면 None.
+
+    크기·수정시각이 같아도 내용이 바뀔 수 있어(복사·복원) 미리보기 저장에 함께 쓴다.
+    """
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(chunk)
+    except OSError:
+        return None
+    return digest.hexdigest()
 
 
 def _temp_beside(path: Path) -> Path:

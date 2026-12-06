@@ -15,12 +15,19 @@ from ..core.cleaner import (
     CleanOptions,
     DestinationError,
     JobResult,
+    commit_staged,
     existing_destinations,
     plan_destinations,
     resolve_out_path,
     save_payload,
 )
-from ..core.glossary import migrate_legacy
+from ..core.glossary import (
+    GlossaryError,
+    import_series_glossary,
+    migrate_legacy,
+    series_dir,
+    series_path,
+)
 from ..core.glue import GlueEngine, GlueMode
 from ..core.runtime import RuntimeInfo, activate, describe_resolution, resolve
 from ..core.settings import AppSettings, settings_path
@@ -120,6 +127,9 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
         tools.add_command(label="중지", command=self._cancel_run)
         tools.add_separator()
         tools.add_command(label="백업에서 복원…", command=self._restore_backup)
+        tools.add_command(
+            label="이전 시리즈 용어집 가져오기…", command=self._import_series_glossary
+        )
         tools.add_command(label="출력 폴더 열기", command=self._open_output_dir)
         tools.add_separator()
         tools.add_command(label="Kiwi 엔진 관리…", command=self._open_runtime_dialog)
@@ -405,7 +415,15 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
             self.filelist.set_waiting(path)
         self._worker_mode = MODE_BATCH
         self._begin_worker(
-            CleanWorker(self.engine, opts, paths, self.events, write=True), len(paths)
+            CleanWorker(
+                self.engine,
+                opts,
+                paths,
+                self.events,
+                write=True,
+                allow_existing=bool(existing),
+            ),
+            len(paths),
         )
 
     def _start_preview(self) -> None:
@@ -568,9 +586,23 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
             return
         # 미리보기는 **만들 때의 옵션**으로 저장한다(화면 옵션이 바뀌어도 바이트는 그대로).
         opts = result.options or self._current_options()
+        try:
+            plan_destinations([result.src], opts, allow_existing=True)  # 경로 규칙·충돌 검사
+        except DestinationError as exc:
+            messagebox.showerror("저장 경로", str(exc), parent=self)
+            return
+
         out_path = resolve_out_path(result.src, opts)
+        in_place = out_path == result.src
         allow_existing = False
-        if out_path != result.src and out_path.exists():
+        if in_place:
+            if not messagebox.askyesno(
+                "원본 덮어쓰기",
+                f"'{result.src.name}' 원본을 덮어씁니다. 계속할까요?",
+                parent=self,
+            ):
+                return
+        elif out_path.exists():
             if not messagebox.askyesno(
                 "덮어쓰기 확인",
                 f"'{out_path.name}'이(가) 이미 있습니다. 덮어쓸까요?",
@@ -584,17 +616,23 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
                 result.payload,
                 opts,
                 stamp=result.stamp,
+                source_digest=result.source_digest,
                 lossy=result.decode_lossy,
                 allow_existing=allow_existing,
+                confirm_in_place=in_place,
             )
         except StorageError as exc:
             messagebox.showerror("저장 실패", str(exc), parent=self)
             return
+        notes = commit_staged(result)  # 저장이 끝난 뒤에만 학습 결과를 반영
         result.status = "ok"
         result.out_path = out_path
         self.results[FileList.key_for(result.src)] = result
         self.filelist.apply_result(result)
-        self.status_var.set(f"저장했습니다: {out_path}")
+        if notes:
+            self.status_var.set(f"저장했습니다: {out_path} · {' '.join(notes)}")
+        else:
+            self.status_var.set(f"저장했습니다: {out_path}")
 
     def _show_info(self) -> None:
         path = self.filelist.selected_path()
@@ -616,6 +654,34 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
         self.status_var.set(
             "백업에서 복원했습니다. 목록에서 지우고 다시 추가하면 최신 상태로 계산됩니다."
         )
+
+    def _import_series_glossary(self) -> None:
+        """이전 이름으로 저장된 시리즈 용어집을 지금 시리즈로 **합친다**(원본 유지)."""
+        path = self.filelist.selected_path()
+        if path is None:
+            messagebox.showinfo(
+                "용어집 가져오기", "목록에서 시리즈 파일을 먼저 선택해 주세요.", parent=self
+            )
+            return
+        source = filedialog.askopenfilename(
+            parent=self,
+            title="합칠 이전 시리즈 용어집",
+            initialdir=str(series_dir()),
+            filetypes=(("용어집", "*.txt"), ("모든 파일", "*.*")),
+        )
+        if not source:
+            return
+        opts = self._current_options()
+        target = series_path(path, opts.series_scope)
+        try:
+            added, total = import_series_glossary(Path(source), target)
+        except GlossaryError as exc:
+            messagebox.showerror("용어집 가져오기", str(exc), parent=self)
+            return
+        self.status_var.set(
+            f"용어집 {added}개 추가 → {target.name} (전체 {total}개). 원본 파일은 그대로 두었습니다."
+        )
+        self._sync_engine_mode()
 
     def _open_output_dir(self) -> None:
         target = self._output_target()

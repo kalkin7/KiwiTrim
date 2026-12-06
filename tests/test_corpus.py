@@ -59,10 +59,17 @@ class FakeKiwi:
         return joined
 
 
-def _engine(tokens: dict[str, list[tuple[str, str]]], words: dict[str, int]) -> GlueEngine:
+def _engine(
+    tokens: dict[str, list[tuple[str, str]]],
+    words: dict[str, int],
+    exact: dict[str, int] | None = None,
+) -> GlueEngine:
     engine = GlueEngine()
     engine._kiwi = FakeKiwi(tokens)  # 테스트용 주입
-    engine.set_corpus(CorpusIndex(words=Counter(words), files=1))
+    index = CorpusIndex(words=Counter(words), files=1)
+    if exact:
+        index.exact.update(exact)
+    engine.set_corpus(index)
     return engine
 
 
@@ -189,11 +196,16 @@ def test_unknown_compound_keeps_kiwi_space() -> None:
 
 
 def test_veto_when_both_halves_are_frequent_words() -> None:
+    """독립 단어로 확인된 횟수가 많으면 붙이지 않는다(접두 조각 카운트가 아니라)."""
     tokens = {
         "필요": [("필요", "NNG")],
         "없는": [("없는", "NNG")],
     }
-    engine = _engine(tokens, {"필요": 9, "없는": 7, "필요없는": 2})
+    engine = _engine(
+        tokens,
+        {"필요": 9, "없는": 7, "필요없는": 2},
+        exact={"필요": 9, "없는": 7},
+    )
 
     _, flags = engine.glue(["필요", "없는"])
 
@@ -267,8 +279,8 @@ def test_hardwrap_edges_are_not_independent_word_evidence(tmp_path: Path) -> Non
     assert index.exact["천마"] == 0  # 줄 끝 조각을 독립 단어로 세지 않는다
     assert index.final["천마"] == 0  # 단어 끝도 확인되지 않았다
     assert index.exact["신교"] == 0  # 앞 줄에서 이어진 조각
-    assert index.final["신교"] == 1  # 오른쪽은 공백으로 확정됨
-    assert index.final["문장이다"] == 1
+    assert index.final["신교"] == 0  # 시작이 확인되지 않았으므로 수집 근거로도 쓰지 않는다
+    assert index.final["무공을"] == 1  # 양쪽이 확인된 단어는 그대로 센다
     assert index.count("천마") == 1  # 접두 근거는 그대로 유지한다
 
 

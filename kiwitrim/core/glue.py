@@ -91,8 +91,13 @@ class GlueEngine:
         return self._model_path
 
     def set_mode(self, mode: str) -> None:
+        """판정 방식을 바꾼다. 방식이 바뀌면 캐시된 접합 결과는 쓸 수 없다."""
         with self._lock:
-            self._mode = GlueMode(mode)
+            resolved = GlueMode(mode)
+            if resolved is self._mode:
+                return
+            self._mode = resolved
+            self._cache.clear()
 
     @property
     def corpus(self) -> CorpusIndex | None:
@@ -149,6 +154,18 @@ class GlueEngine:
             self.glossary_words = len(merged)
             self._refresh_evidence()
 
+    def clear_glossary(self) -> None:
+        """용어집 근거와 로드 키를 **함께** 비운다.
+
+        키를 지우지 않으면 학습을 껐다 켤 때 같은 경로를 이미 읽은 것으로보고
+        빈 상태가 유지된다(이전 시리즈 잔류와 같은 종류의 버그).
+        """
+        with self._lock:
+            self._glossary_key = None
+            self._glossary = frozenset()
+            self.glossary_words = 0
+            self._refresh_evidence()
+
     def _refresh_evidence(self) -> None:
         """근거 집합(사전 + 용어집)을 다시 만들고 캐시를 비운다(락 보유 전제)."""
         self._evidence = self._lexicon | self._glossary
@@ -187,7 +204,6 @@ class GlueEngine:
     def backend(self) -> object | None:
         """Kiwi 인스턴스(없으면 None). 고유어 수집 등 부가 분석용."""
         return self._kiwi
-
     def take_learned_words(self) -> list[str]:
         """이번 처리에서 시리즈 표기로 확인된 단어를 꺼내고 비운다."""
         with self._lock:

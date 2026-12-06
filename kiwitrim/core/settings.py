@@ -199,7 +199,8 @@ class AppSettings:
             text = path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return cls.from_legacy(read_legacy_ini())
-        except OSError:
+        except (OSError, ValueError):
+            # UnicodeDecodeError는 ValueError다 — 깨진 설정 파일로 앱이 멈추면 안 된다.
             return cls()
         try:
             raw = json.loads(text)

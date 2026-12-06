@@ -17,6 +17,7 @@ if str(ROOT) not in sys.path:
 from kiwitrim.core.corpus import CorpusIndex
 from kiwitrim.core.glossary import (
     HEADER,
+    import_series_glossary,
     merge_glossary,
     prune_glossary,
     read_glossary,
@@ -202,6 +203,49 @@ def test_merge_keeps_both_when_two_threads_write(tmp_path: Path) -> None:
             future.result()
 
     assert set(read_glossary(path)) == {"천마신교", "암흑마교"}
+
+
+def test_file_scope_separates_whitespace_name_variants(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """같은 폴더의 `Vol  1.txt`·`Vol 1.txt`도 다른 시리즈로 본다."""
+    from kiwitrim.core import glossary
+
+    monkeypatch.setenv("KIWITRIM_HOME", str(tmp_path / "home"))
+    folder = tmp_path / "book"
+    folder.mkdir()
+    wide = folder / "Vol  1.txt"
+    narrow = folder / "Vol 1.txt"
+    wide.write_text("가\n", encoding="utf-8")
+    narrow.write_text("나\n", encoding="utf-8")
+
+    assert glossary.series_path(wide, "file") != glossary.series_path(narrow, "file")
+
+
+def test_engine_clear_glossary_allows_reload(tmp_path: Path) -> None:
+    """학습을 껐다 켜도(근거를 비우면) 같은 시리즈를 다시 읽는다."""
+    path = tmp_path / "series.txt"
+    write_glossary({"천마신교": "NNG"}, path)
+    engine = GlueEngine()
+
+    assert engine.load_glossary(path) == 1
+    engine.clear_glossary()
+    assert engine.glossary_words == 0
+    assert engine.load_glossary(path) == 1
+
+
+def test_import_series_glossary_merges_without_touching_source(tmp_path: Path) -> None:
+    source = tmp_path / "old.txt"
+    target = tmp_path / "new.txt"
+    write_glossary({"천마신교": "NNP"}, source)
+    write_glossary({"암흑마교": "NNG"}, target)
+    before = source.read_bytes()
+
+    added, total = import_series_glossary(source, target)
+
+    assert (added, total) == (1, 2)
+    assert read_glossary(target) == {"암흑마교": "NNG", "천마신교": "NNP"}
+    assert source.read_bytes() == before
 
 
 def test_engine_reloads_when_series_changes(tmp_path: Path) -> None:

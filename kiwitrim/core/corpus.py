@@ -179,11 +179,11 @@ class CorpusIndex:
                 candidate = head + tail
                 if len(candidate) < 2 or self.evidence(candidate, extra_words) < MIN_WORD_COUNT:
                     continue
-                # 두 조각이 각각 독립 단어로 자주 쓰이면 진짜 단어 경계다.
-                # 단, 용어집·사전에 등재된 합성어(`암흑마교`)는 그 판단을 이긴다.
+                # 두 조각이 각각 **확인된 독립 단어**로 자주 쓰이면 진짜 단어 경계다.
+                # (접두 카운트는 하드랩 조각도 세므로 판단 근거로 쓰지 않는다.)
                 both_independent = (
-                    self.count(head) >= VETO_HALF_COUNT
-                    and self.count(tail) >= VETO_HALF_COUNT
+                    self.exact.get(head, 0) >= VETO_HALF_COUNT
+                    and self.exact.get(tail, 0) >= VETO_HALF_COUNT
                 )
                 if both_independent and candidate not in extra_words:
                     return None
@@ -306,13 +306,14 @@ def index_texts(paths: list[Path], progress=None) -> CorpusIndex:
                 )
                 for end in range(MIN_EVIDENCE_LEN, min(MAX_EVIDENCE_LEN, len(token)) + 1):
                     index.words[token[:end]] += 1
-                if starts_here and ends_here:
-                    index.exact[token] += 1
-                if ends_here:
-                    index.final[token] += 1
-                    for tail in PARTICLE_TAILS:
-                        if len(token) > len(tail) and token.endswith(tail):
-                            index.final[token[: -len(tail)]] += 1
+                if not (starts_here and ends_here):
+                    # 하드랩 조각: 접두 근거(words)만 남기고 독립 단어·단어끝 근거로는 안 쓴다.
+                    continue
+                index.exact[token] += 1
+                index.final[token] += 1
+                for tail in PARTICLE_TAILS:
+                    if len(token) > len(tail) and token.endswith(tail):
+                        index.final[token[: -len(tail)]] += 1
         index.files += 1
         if progress is not None:
             progress(position / total)

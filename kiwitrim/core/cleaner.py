@@ -33,6 +33,7 @@ from .glue import GlueEngine, GlueMode
 from .segment import Mode, SegmentOptions, lead_spaces, segment
 from .storage import (
     StorageError,
+    file_sha256,
     file_stamp,
     make_backup,
     read_bytes,
@@ -144,6 +145,8 @@ class JobResult:
     # 미리보기 저장 시 사용한 원본 지문과 옵션(오래된 결과·다른 옵션으로 저장하는 것을 막는다)
     stamp: tuple[int, int] | None = None
     options: CleanOptions | None = None
+    source_digest: str | None = None
+    staged: GlossaryStaging | None = None
 
 
 def _prepare_line(line: str, opts: CleanOptions, stats: CleanStats) -> str:
@@ -189,18 +192,22 @@ class GlossaryStaging:
         return set(self.merges.get(path, set()))
 
     def commit(self) -> list[str]:
-        """디스크에 반영하고, 실패한 항목의 안내문을 돌려준다."""
+        """디스크에 반영하고, 실패한 항목의 안내문을 돌려준다.
+
+        잠금 실패·권한 오류·디스크 문제로 용어집만 저장되지 않은 경우에도
+        텍스트 저장 결과를 실패로 되돌리지 않는다(안내문으로 알린다).
+        """
         notes: list[str] = []
         for path, drop in self.prunes.items():
             keep = self.merges.get(path, set())
             try:
                 prune_glossary({word for word in drop if word not in keep}, path)
-            except GlossaryError as exc:
+            except (GlossaryError, StorageError, OSError) as exc:
                 notes.append(str(exc))
         for path, words in self.merges.items():
             try:
                 merge_glossary(sorted(words), path)
-            except GlossaryError as exc:
+            except (GlossaryError, StorageError, OSError) as exc:
                 notes.append(str(exc))
         return notes
 
@@ -238,11 +245,11 @@ def _render_paragraph(
     stats.no_space_joins += sum(1 for flag in insertions if not flag)
 
     line = _post_process(joined, opts, stats)
-    if keep_indent and para.src_lines:
+    if keep_indent and para.src_lines and line:
         # 세그먼터가 줄은 이미 strip해 두므로 원문 줄에서 들여쓰기를 직접 읽는다.
-        indent = " " * lead_spaces(lines[para.src_lines[0] - 1])
-        if indent and line:
-            line = indent + line
+        # 원문에 들여쓰기가 없어도 최소 2칸을 둔다(다음 실행이 문단 경계를 알아보게).
+        indent = " " * max(lead_spaces(lines[para.src_lines[0] - 1]), 2)
+        line = indent + line
     return line, parts
 
 
@@ -266,8 +273,8 @@ def clean_text(
     blank = opts.normalized_blank()
     total = len(segmentation.paragraphs) or 1
     # 빈 줄 0이면 문단 경계를 알려 줄 표시가 "들여쓰기"뿐이다. 그것마저 지우면
-    # 두 번째 실행이 문단을 이어 붙인다(멱등성 깨짐) → 첫 줄 여백은 남긴다.
-    keep_indent = blank == 0 and opts.trim_lines
+    # 두 번째 실행이 문단을 이어 붙인다(멱등성 깨짐) → 문단 첫 줄에 표시를 남긴다.
+    keep_indent = blank == 0
 
     for index, para in enumerate(segmentation.paragraphs):
         line, parts = _render_paragraph(para, lines, opts, engine, stats, keep_indent)
@@ -323,8 +330,29 @@ class DestinationError(RuntimeError):
 
 
 def _path_key(path: Path) -> str:
-    """경로 비교용 키(Windows는 대소문자를 구분하지 않는다)."""
-    return os.path.normcase(os.path.abspath(str(path)))
+    """경로 비교용 키(Windows는 대소문자를 구분하지 않는다).
+
+    `realpath`를 써서 정션·심볼릭 링크·`..`를 실제 경로로 풀어 준다.
+    """
+    return os.path.normcase(os.path.realpath(os.path.abspath(str(path))))
+
+
+_INVALID_SUFFIX = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+
+
+def _check_suffix(suffix: str) -> None:
+    """접미사는 **파일명 일부**여야 한다(경로를 벗어나는 값 금지)."""
+    if _INVALID_SUFFIX.search(suffix) or ".." in suffix:
+        raise DestinationError(
+            f"파일명 접미사에 쓸 수 없는 문자나 '..'이 있습니다: {suffix!r}"
+        )
+
+
+def _inside(folder: Path, path: Path) -> bool:
+    """`path`가 `folder` 안(또는 자기 자신)인지 비교한다."""
+    base = _path_key(folder)
+    target = _path_key(path)
+    return target == base or target.startswith(base + os.sep)
 
 
 def plan_destinations(
@@ -343,10 +371,19 @@ def plan_destinations(
     inputs = {_path_key(path): path for path in sources}
     planned: dict[str, Path] = {}
     result: list[Destination] = []
+    _check_suffix(opts.normalized_suffix())
     for src in sources:
         out_path = resolve_out_path(src, opts)
         out_key = _path_key(out_path)
         src_key = _path_key(src)
+        if (
+            opts.output_mode == OUTPUT_CUSTOM_DIR
+            and opts.out_dir.strip()
+            and not _inside(Path(opts.out_dir.strip()), out_path)
+        ):
+            raise DestinationError(
+                f"'{src.name}'의 저장 경로가 지정한 폴더 밖입니다: {out_path}"
+            )
         other_input = inputs.get(out_key)
         if out_key != src_key and other_input is not None:
             raise DestinationError(
@@ -392,20 +429,28 @@ def save_payload(
     opts: CleanOptions,
     *,
     stamp: tuple[int, int] | None = None,
+    source_digest: str | None = None,
     lossy: bool = False,
     allow_existing: bool = False,
+    confirm_in_place: bool = False,
 ) -> Path:
     """미리보기에서 계산해 둔 바이트를 실제 파일로 저장한다.
 
-    `stamp`를 주면 그 시점 이후 원본이 바뀌지 않았는지 먼저 확인한다
-    (오래된 미리보기로 원본을 덮어쓰는 사고를 막는다).
+    - `source_digest`(원본 sha256)를 주면 그 사이 원본이 바뀌었는지 확인한다
+      (크기·수정시각이 같아도 내용이 바뀐 경우를 잡는다).
+    - 원본과 같은 경로에 쓰려면 `confirm_in_place=True`가 필요하다(암묵적 덮어쓰기 금지).
     """
+    _check_suffix(opts.normalized_suffix())
     out_path = resolve_out_path(src, opts)
     same = _path_key(out_path) == _path_key(src)
+    if source_digest is not None and file_sha256(src) != source_digest:
+        raise StorageError("원본이 미리보기 이후에 바뀌었습니다. 미리보기를 다시 만들어 주세요.")
     if stamp is not None and file_stamp(src) != stamp:
         raise StorageError("원본이 미리보기 이후에 바뀌었습니다. 미리보기를 다시 만들어 주세요.")
     if lossy and same:
         raise StorageError("원본을 손실 없이 읽지 못해 덮어쓰지 않았습니다.")
+    if same and not confirm_in_place:
+        raise StorageError("원본을 덮어쓰려면 확인이 필요합니다.")
     if not same and out_path.exists() and not allow_existing:
         raise StorageError(f"{out_path.name}이(가) 이미 있습니다. 덮어쓰지 않았습니다.")
     if same and opts.backup:
@@ -419,11 +464,22 @@ def _series_glossary(src: Path, opts: CleanOptions) -> Path:
     return series_path(src, opts.series_scope)
 
 
+def commit_staged(result: JobResult) -> list[str]:
+    """미리보기 저장이 성공한 뒤, 모아 둔 용어집 변경을 반영한다."""
+    staged = result.staged
+    if staged is None:
+        return []
+    result.staged = None
+    return staged.commit()
+
+
 def _apply_style_corpus(
     src: Path,
     opts: CleanOptions,
     engine: GlueEngine,
     staged: GlossaryStaging,
+    *,
+    persist: bool = True,
 ) -> None:
     """learn_style 옵션이면 시리즈 텍스트로 작가 표기를 학습시킨다.
 
@@ -434,7 +490,7 @@ def _apply_style_corpus(
     if not opts.learn_style:
         engine.set_corpus(None)
         engine.set_lexicon(())
-        engine.set_glossary(())
+        engine.clear_glossary()
         return
     words, source = lexicon.load_available(opts.lexicon_path.strip())
     engine.set_lexicon(words, source)
@@ -452,11 +508,13 @@ def _apply_style_corpus(
         )
         engine.set_corpus(index)
         if not index.terms_harvested:
-            index.terms_harvested = True
             terms = _harvest_terms(index, engine)
             if terms:
                 staged.merge(series, terms)
                 engine.extend_glossary(terms)  # 같은 배치의 다음 파일에도 근거로 반영
+            if persist:
+                # 미리보기는 이 표시를 남기지 않는다 — 나중 저장에서 다시 수집·등재된다.
+                index.terms_harvested = True
 
 
 def _harvest_terms(index, engine: GlueEngine) -> list[str]:
@@ -497,6 +555,8 @@ def _write_and_commit(
     staged: GlossaryStaging,
     opts: CleanOptions,
     note: str,
+    *,
+    allow_existing: bool = False,
 ) -> None:
     """손실 방지 확인 → 백업 → 원자 저장 → 용어집 반영."""
     src = result.src
@@ -507,6 +567,13 @@ def _write_and_commit(
         result.message = (
             "원본을 손실 없이 읽지 못했습니다(인코딩 판정 실패). 원본을 덮어쓰지 않았습니다. "
             "'원본과 동일' 대신 저장 인코딩을 직접 지정해 다시 시도해 주세요."
+        )
+        return
+    if not in_place and out_path.exists() and not allow_existing:
+        result.status = "error"
+        result.message = (
+            f"'{out_path.name}'이(가) 이미 있습니다. 덮어쓰지 않았습니다"
+            "(사용자 확인을 받은 경우에만 덮어씁니다)."
         )
         return
 
@@ -533,13 +600,16 @@ def process_file(
     write: bool = True,
     keep_text: bool = False,
     progress: ProgressFn | None = None,
+    allow_existing: bool = False,
 ) -> JobResult:
     """파일 하나를 읽어 정리하고(옵션에 따라) 저장한다.
 
     - 손실 있는 디코드(원본 인코딩 판정 실패)는 **원본 덮어쓰기를 거부**한다.
     - 용어집 변경은 메모리에 모아 두었다가 텍스트 저장이 성공한 뒤에 반영한다.
+    - 이미 있는 정리본은 `allow_existing=True`(사용자 확인) 없이는 덮어쓰지 않는다.
     """
     stamp = file_stamp(src)
+    digest = file_sha256(src)
     try:
         data = read_bytes(src)
     except StorageError as exc:
@@ -549,7 +619,7 @@ def process_file(
     out_path = resolve_out_path(src, opts)
     staged = GlossaryStaging()
 
-    _apply_style_corpus(src, opts, engine, staged)
+    _apply_style_corpus(src, opts, engine, staged, persist=write)
     clean = clean_text(decoded.text, opts, engine, progress)
     if opts.learn_style:
         series = _series_glossary(src, opts)
@@ -575,6 +645,8 @@ def process_file(
         payload=payload if keep_text else None,
         stamp=stamp,
         options=opts,
+        source_digest=digest,
+        staged=staged,
     )
 
     if not write:
@@ -582,7 +654,9 @@ def process_file(
         result.message = note or "미리보기만 계산했습니다(용어집은 저장하지 않았습니다)."
         return result
 
-    _write_and_commit(result, payload, staged, opts, note)
+    _write_and_commit(
+        result, payload, staged, opts, note, allow_existing=allow_existing
+    )
     if result.status == "ok" and not result.message and clean.stats.junctions == 0:
         result.message = "이어붙일 줄이 없었습니다."
     return result

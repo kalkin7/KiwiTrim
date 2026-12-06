@@ -193,6 +193,21 @@ def test_load_available_prefers_user_file(tmp_path: Path, monkeypatch) -> None:
     assert source.startswith("사용자 지정")
 
 
+def test_parse_words_skips_comments_and_malformed_rows() -> None:
+    """한 줄 한 단어 계약: 주석과 여러 조각이 섞인 줄은 받지 않는다."""
+    text = "# 주석\n천마신교\n가나 다라\n\n협정서\n"
+
+    assert lexicon.parse_words(text) == frozenset({"천마신교", "협정서"})
+
+
+def test_load_uses_strict_row_parsing(tmp_path: Path) -> None:
+    lexicon.clear_cache()
+    path = tmp_path / "nouns.txt"
+    path.write_text("# 천마신교\n마공\n가나 다라\n", encoding="utf-8")
+
+    assert lexicon.load(path) == frozenset({"마공"})
+
+
 def test_bundled_asset_ships_with_app() -> None:
     """저장소에 포함된 사전 자산이 실제로 존재하고 충분한 크기인지 확인한다."""
     path = lexicon.bundled_path()

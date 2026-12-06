@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import re
@@ -117,11 +118,15 @@ def _canonical(folder: Path) -> str:
 def series_key(src: Path, scope: str = "folder") -> str:
     """시리즈 키 = 읽기 좋은 이름 + (범위, 실제 폴더) 해시.
 
-    이름만 쓰면 `A\\1권`과 `B\\1권`, `A\\01권.txt`와 `B\\01권.txt`가 같은 파일을
-    공유한다. 해시를 붙여 서로 다른 시리즈를 분리한다.
+    이름만 쓰면 `A\\1권`과 `B\\1권`, 같은 폴더의 `Vol  1.txt`와 `Vol 1.txt`가
+    같은 파일을 공유한다. 해시를 붙여 서로 다른 시리즈를 분리한다.
     """
-    base = sanitize_key(src.stem if scope == SCOPE_FILE_KEY else src.parent.name)
-    seed = f"{scope}|{_canonical(src.parent)}"
+    if scope == SCOPE_FILE_KEY:
+        base = sanitize_key(src.stem)
+        seed = f"{scope}|{_canonical(src.parent)}|{src.name.casefold()}"
+    else:
+        base = sanitize_key(src.parent.name)
+        seed = f"{scope}|{_canonical(src.parent)}"
     digest = hashlib.sha1(seed.encode("utf-8", "surrogatepass")).hexdigest()[:8]
     return f"{base}-{digest}"
 
@@ -172,10 +177,20 @@ def _write_unlocked(words: dict[str, str], target: Path) -> None:
         ) from exc
 
 
+@contextlib.contextmanager
+def _locked(target: Path):
+    """파일 잠금을 잡고, 잡지 못하면 사용자에게 보여 줄 오류로 바꿔 준다."""
+    try:
+        with FileLock(target):
+            yield
+    except StorageError as exc:
+        raise GlossaryError(f"용어집을 잠그지 못했습니다({target}): {exc}") from exc
+
+
 def write_glossary(words: dict[str, str], path: Path | None = None) -> None:
     """용어집을 정렬해 원자적으로 저장한다. 실패하면 `GlossaryError`."""
     target = path or default_path()
-    with FileLock(target):
+    with _locked(target):
         _write_unlocked(words, target)
 
 
@@ -190,13 +205,30 @@ def merge_glossary(
     갱신해도 한쪽이 사라지지 않게 한다.
     """
     target = path or default_path()
-    with FileLock(target):
+    with _locked(target):
         current = read_glossary(target)
         before = len(current)
         for word in new_words:
             word = word.strip()
             if word:
                 current.setdefault(word, tag)
+        added = len(current) - before
+        if added:
+            _write_unlocked(current, target)
+        return added, len(current)
+
+
+def import_series_glossary(source: Path, target: Path) -> tuple[int, int]:
+    """이전 이름의 시리즈 용어집을 **비파괴적으로** 현재 시리즈 용어집에 합친다.
+
+    원본 파일은 건드리지 않는다(사용자가 직접 만든 편집을 보존한다).
+    """
+    incoming = read_glossary(source)
+    with _locked(target):
+        current = read_glossary(target)
+        before = len(current)
+        for word, tag in incoming.items():
+            current.setdefault(word, tag)
         added = len(current) - before
         if added:
             _write_unlocked(current, target)
@@ -213,7 +245,7 @@ def prune_glossary(
     """
     targets = {word for word in drop if word}
     target = path or default_path()
-    with FileLock(target):
+    with _locked(target):
         current = read_glossary(target)
         kept = {word: tag for word, tag in current.items() if word not in targets}
         removed = len(current) - len(kept)
