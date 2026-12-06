@@ -34,6 +34,7 @@ from .glue import GlueEngine, GlueMode
 from .segment import Mode, SegmentOptions, lead_spaces, segment
 from .storage import (
     StorageError,
+    file_identity,
     file_sha256,
     file_stamp,
     make_backup,
@@ -618,6 +619,7 @@ def _write_and_commit(
     approved: Collection[str] = (),
     protected: Collection[str] = (),
     source_key: str | None = None,
+    source_identity: tuple[int, int] | None = None,
 ) -> None:
     """손실 방지 확인 → 백업 → 원자 저장 → 용어집 반영.
 
@@ -671,6 +673,14 @@ def _write_and_commit(
         # 발행 직전 확인: 확인했던 대상이 그대로인가(정션 재지정 대비)
         if _path_key(out_path) != expected:
             raise StorageError("저장 경로가 확인 이후에 바뀌었습니다. 저장하지 않았습니다.")
+        if (
+            in_place
+            and source_identity is not None
+            and file_identity(out_path) != source_identity
+        ):
+            raise StorageError(
+                "저장 대상 파일이 확인 이후에 바뀌었습니다. 저장하지 않았습니다."
+            )
         if not overwrite_mode and _path_key(out_path) not in approved_keys:
             raise StorageError("덮어쓰기 승인이 확인되지 않았습니다. 저장하지 않았습니다.")
 
@@ -800,6 +810,7 @@ def process_file(
         approved=approved,
         protected=protected,
         source_key=bound_source,
+        source_identity=source_identity,
     )
     if result.status == "ok" and not result.message and clean.stats.junctions == 0:
         result.message = "이어붙일 줄이 없었습니다."

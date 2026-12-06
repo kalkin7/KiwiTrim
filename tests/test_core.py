@@ -766,6 +766,40 @@ def test_backup_missing_source_leaves_no_backup(tmp_path: Path) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
+def test_overwrite_checks_destination_identity(tmp_path: Path) -> None:
+    """발행 직전에 저장 대상의 파일 신원도 대조한다."""
+    from kiwitrim.core.cleaner import GlossaryStaging, JobResult, _write_and_commit
+    from kiwitrim.core.storage import file_identity
+
+    src = tmp_path / "a.txt"
+    other = tmp_path / "b.txt"
+    src.write_text("AAA", encoding="utf-8")
+    other.write_text("BBB", encoding="utf-8")
+    wrong = file_identity(other)
+    assert wrong is not None
+    result = JobResult(src=src, out_path=src)
+
+    _write_and_commit(
+        result,
+        b"new",
+        GlossaryStaging(),
+        CleanOptions(output_mode=OUTPUT_OVERWRITE),
+        "",
+        source_key=destination_key(src),
+        source_identity=wrong,
+    )
+
+    assert result.status == "error"
+    assert src.read_text(encoding="utf-8") == "AAA"
+
+
+def test_file_identity_fails_closed_on_missing_file(tmp_path: Path) -> None:
+    """신원을 읽지 못하면 None이 아니라 오류다(경로 검사로 조용히 물러나지 않는다)."""
+    from kiwitrim.core.storage import file_identity
+
+    _error_of(StorageError, lambda: file_identity(tmp_path / "없음.txt"))
+
+
 def test_read_verified_rejects_identity_mismatch(tmp_path: Path) -> None:
     """연 핸들의 신원이 확인 시점과 다르면 읽지 않는다."""
     from kiwitrim.core.storage import file_identity, read_bytes_verified

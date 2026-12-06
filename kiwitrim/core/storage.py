@@ -51,12 +51,14 @@ def file_identity(path: Path) -> tuple[int, int] | None:
     """파일 신원(볼륨, inode). 파일 시스템이 inode를 주지 않으면 None.
 
     경로가 아니라 **파일 자체**를 식별해, 확인 후 정셀 재지정으로 다른 파일을
-    읽거나 덮어쓰는 것을 막는다.
+    읽거나 덮어쓰는 것을 막는다. 상태를 읽지 못하면 `StorageError`(fail-closed).
     """
     try:
         info = path.stat()
-    except OSError:
-        return None
+    except OSError as exc:
+        raise StorageError(
+            f"{path.name} 상태를 확인하지 못했습니다: {exc.strerror or exc}"
+        ) from exc
     if not info.st_ino:
         return None
     return (info.st_dev, info.st_ino)

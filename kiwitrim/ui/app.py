@@ -391,9 +391,14 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
         for path in paths:
             resolved = os.path.realpath(str(path))
             bound[str(path)] = (destination_key(Path(resolved)), resolved)
-            bound_ids[str(path)] = file_identity(Path(resolved))
+            try:
+                bound_ids[str(path)] = file_identity(Path(resolved))
+            except StorageError as exc:
+                messagebox.showerror("원본 확인", str(exc), parent=self)
+                return
         bound_sources = {key: value[0] for key, value in bound.items()}
         bound_paths = {key: value[1] for key, value in bound.items()}
+        # inode를 제공하지 않는 파일 시스템만 경로 검사로 물러난다(문서화된 예외).
         ids = {key: value for key, value in bound_ids.items() if value is not None}
         if opts.output_mode == OUTPUT_OVERWRITE and not messagebox.askyesno(
             "원본 덮어쓰기",
