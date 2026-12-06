@@ -102,9 +102,10 @@
 | I18 | **손실 디코드**된 텍스트로 원본을 덮어쓰지 않는다 | U+FFFD 치환본을 저장하면 원본 복구가 불가능하다 | `process_file`의 `decode_lossy and in_place` 거부, `save_payload(lossy=...)` |
 | I19 | 용어집 변경은 **텍스트 저장 성공 후**에만 반영한다 | 미리보기·실패한 저장이 학습 결과를 바꾸면 사용자가 신뢰할 수 없다 | `GlossaryStaging`, `_write_and_commit`, `commit_staged` |
 | I20 | 용어집 RMW는 **고유 임시 파일 + 파일 잠금** | 두 인스턴스가 동시에 갱신하면 한쪽 단어가 사라진다 | `storage.atomic_write_bytes`(mkstemp), `storage.FileLock` |
-| I21 | 쓰기 경계는 **계획과 별개로 한 번 더** 확인한다 | 계획 후에 생긴 파일·미리보기 저장 경로가 사전 검사를 우회한다 | `process_file(approved=)`, `save_payload(confirm_in_place=, source_digest=)`, `replace=False`(`O_EXCL`) |
-| I22 | 미리보기는 학습 상태를 **확정하지 않는다** | 미리보기가 '수집 완료'를 남기면 나중 저장이 그 단어를 영영 못 남긴다 | `_apply_style_corpus(persist=)`, `harvest_later`/`mark_persisted`, `commit_staged` |
-| I23 | 갱신 경로는 **읽을 수 없는 용어집을 덮어쓰지 않는다** | 파싱 실패를 빈 사전으로 보면 사용자 단어가 사라진다 | `glossary._read_for_update`, `_write_checked`(지문 비교), `GlossaryError` |
+| I21 | 쓰기 경계는 **계획과 별개로 한 번 더** 확인한다 | 계획 후에 생긴 파일·미리보기 저장 경로가 사전 검사를 우회한다 | `process_file(approved=, protected=)`, `save_payload(confirm_in_place=, source_digest=, protected=)`, `replace=False` 원자적 발행 |
+| I22 | 미리보기는 학습 상태를 **확정하지 않는다** | 미리보기가 '수집 완료'를 남기면 나중 저장이 그 단어를 영영 못 남긴다. 공유 엔진을 바꾸면 배치 판정도 오염된다 | `_apply_style_corpus(persist=)`, `harvest_later`/`mark_persisted`, `commit_staged`, `write` 가드 |
+| I23 | 갱신 경로는 **읽을 수 없는·바뀐 용어집을 덮어쓰지 않는다** | 파싱 실패를 빈 사전으로 보면 사용자 단어가 사라진다 | `glossary._read_for_update`, `_write_checked`(지문+sha256, 교체 직전 재확인), `GlossaryError` |
+| I24 | **경로 동일성은 덮어쓰기 권한이 아니다** | 정션 재지정 등으로 저장 경로가 원본과 같아질 수 있다 | `_write_and_commit`(모드·승인키만 인정), `protected` 입력 보호 |
 
 ## 5. 스레딩 / 성능
 
