@@ -766,6 +766,32 @@ def test_backup_missing_source_leaves_no_backup(tmp_path: Path) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
+def test_in_place_save_aborts_when_content_changed(tmp_path: Path) -> None:
+    """처리 중 같은 파일 내용이 바뀌었으면(에디터 저장) 이전 바이트로 덮어쓰지 않는다."""
+    from kiwitrim.core.cleaner import GlossaryStaging, JobResult, _write_and_commit
+    from kiwitrim.core.storage import file_identity
+
+    src = tmp_path / "a.txt"
+    src.write_text("OLD", encoding="utf-8")
+    digest = hashlib.sha256(src.read_bytes()).hexdigest()
+    identity = file_identity(src)
+    result = JobResult(src=src, out_path=src, source_digest=digest)
+    src.write_text("NEW-EDITOR-SAVE", encoding="utf-8")  # 처리 중 외부 저장
+
+    _write_and_commit(
+        result,
+        b"cleaned",
+        GlossaryStaging(),
+        CleanOptions(output_mode=OUTPUT_OVERWRITE),
+        "",
+        source_key=destination_key(src),
+        source_identity=identity,
+    )
+
+    assert result.status == "error"
+    assert src.read_text(encoding="utf-8") == "NEW-EDITOR-SAVE"
+
+
 def test_overwrite_checks_destination_identity(tmp_path: Path) -> None:
     """발행 직전에 저장 대상의 파일 신원도 대조한다."""
     from kiwitrim.core.cleaner import GlossaryStaging, JobResult, _write_and_commit

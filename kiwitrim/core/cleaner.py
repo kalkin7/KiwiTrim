@@ -681,6 +681,15 @@ def _write_and_commit(
             raise StorageError(
                 "저장 대상 파일이 확인 이후에 바뀌었습니다. 저장하지 않았습니다."
             )
+        if (
+            in_place
+            and result.source_digest is not None
+            and file_sha256(out_path) != result.source_digest
+        ):
+            # 같은 파일이라도 내용이 바뀌었으면(에디터 자동 저장 등) 이전 바이트로 덮어쓰지 않는다.
+            raise StorageError(
+                "저장 대상 내용이 처리 중에 바뀌었습니다. 저장하지 않았습니다."
+            )
         if not overwrite_mode and _path_key(out_path) not in approved_keys:
             raise StorageError("덮어쓰기 승인이 확인되지 않았습니다. 저장하지 않았습니다.")
 
