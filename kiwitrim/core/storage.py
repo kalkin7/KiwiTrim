@@ -115,6 +115,16 @@ def file_sha256(path: Path) -> str | None:
     return digest.hexdigest()
 
 
+def _state(info: object) -> tuple[int, int, int, int]:
+    """비교용 파일 상태(신원 + 크기 + 수정시각)."""
+    return (
+        info.st_dev,  # type: ignore[attr-defined]
+        info.st_ino,  # type: ignore[attr-defined]
+        info.st_size,  # type: ignore[attr-defined]
+        info.st_mtime_ns,  # type: ignore[attr-defined]
+    )
+
+
 def sha256_stable(path: Path, identity: tuple[int, int] | None = None) -> str:
     """한 핸들로 해시하고, **읽는 동안** 파일이 바뀌지 않았는지 확인한다.
 
@@ -140,11 +150,17 @@ def sha256_stable(path: Path, identity: tuple[int, int] | None = None) -> str:
             raise StorageError(
                 "저장 대상이 확인 중에 바뀌었습니다. 저장하지 않았습니다."
             )
-        # 해시하는 동안 **경로가 다른 파일로 교체**되었는지도 본다(핸들은 옛 파일을 계속 읽는다).
-        named = file_identity(path)
-        if named is not None and named != (after.st_dev, after.st_ino):
+        # 해시하는 동안 **경로가 가리키는 대상**이 바뀌거나 내용이 바뀌었는지 본다.
+        # (핸들은 옛 파일을 계속 읽으므로 핸들 쪽 fstat만으로는 부족하다.)
+        try:
+            named = path.stat()
+        except OSError as exc:
             raise StorageError(
-                "저장 대상 파일이 확인 중에 교체되었습니다. 저장하지 않았습니다."
+                f"{path.name} 확인 실패: {exc.strerror or exc}"
+            ) from exc
+        if _state(named) != _state(after):
+            raise StorageError(
+                "저장 대상이 확인 중에 바뀌었습니다. 저장하지 않았습니다."
             )
         return digest.hexdigest()
     except OSError as exc:

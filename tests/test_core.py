@@ -819,6 +819,32 @@ def test_sha256_stable_detects_path_replaced_during_read(
     assert target.exists()
 
 
+def test_sha256_stable_compares_size_and_mtime_at_final_check(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """마지막 경로 확인이 보는 크기·수정시각도 핸들과 비교한다."""
+    import os as os_module
+    from pathlib import Path as PathType
+
+    from kiwitrim.core import storage
+
+    target = tmp_path / "a.txt"
+    target.write_bytes(b"A" * 10)
+    real_stat = PathType.stat
+
+    def fake_stat(self: PathType, *, follow_symlinks: bool = True):
+        result = real_stat(self, follow_symlinks=follow_symlinks)
+        if self == target:
+            data = list(result)
+            data[6] = result.st_size + 1  # st_size: 다른 편집기가 저장한 상황
+            return os_module.stat_result(tuple(data))
+        return result
+
+    monkeypatch.setattr(PathType, "stat", fake_stat)
+
+    _error_of(storage.StorageError, lambda: storage.sha256_stable(target))
+
+
 def test_sha256_stable_returns_digest_for_stable_file(tmp_path: Path) -> None:
     import hashlib
 
