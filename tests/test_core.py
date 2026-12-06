@@ -125,6 +125,126 @@ def test_can_join_respects_stop_end_and_indent() -> None:
     assert can_join('그가 말했다. "', "그래서", 0, opts) is False
 
 
+def test_can_join_inline_brackets_and_quotes() -> None:
+    opts = SegmentOptions()
+    # 문장 안 괄호: 뒤따르는 조사·일반 어절과 모두 자연스럽게 이어진다
+    assert can_join("마교의 비전(秘傳)", "을 이용하여", 0, opts) is True
+    assert can_join("마교의 비전(秘傳)", "이 펼쳐졌다.", 0, opts) is True
+    assert can_join("마교의 비전(秘傳)", "하나로 천하를", 0, opts) is True
+    assert can_join("그때(삼 년 전)", "그는 아직 어렸다.", 0, opts) is True
+    assert can_join("스킬 [파이어볼]", "을 시전했다.", 0, opts) is True
+    assert can_join('"천마신공"(天魔神功)', "을 익혔다.", 0, opts) is True
+    assert can_join("(1) 마교의 비전(秘傳)", "을 이용하여", 0, opts) is True
+
+    # 문장 안 괄호라도 새 블록 시작이나 2칸 이상 들여쓰기에서는 끊는다
+    assert can_join("마교의 비전(秘傳)", "“무서운 무공이다.”", 0, opts) is False
+    assert can_join("마교의 비전(秘傳)", "을 이용하여", 2, opts) is False
+
+    # 단독·문장 종결 괄호: 확실한 후속 어절일 때만 잇는다
+    assert can_join("(3년 후)", "그는 돌아왔다.", 0, opts) is False
+    assert can_join("(역주: 비전은 비밀 전수다.)", "그는 돌아왔다.", 0, opts) is False
+    assert can_join("그는 웃었다. (물론 거짓이었다)", "그리고 떠났다.", 0, opts) is False
+    assert can_join("그는 웃었다(사실 울고 싶었다.)", "그리고 떠났다.", 0, opts) is False
+    assert can_join("[상태창]", "이름: 홍길동", 0, opts) is False
+    assert can_join("<제1장 마교의 비전>", "어느 날 밤이었다.", 0, opts) is False
+    assert can_join("((중첩 주석))", "그가 말했다.", 0, opts) is False
+    assert can_join("[파이어볼]", "을 시전했다.", 0, opts) is True
+    assert can_join("傳)", "을 이용하여", 0, opts) is True
+    assert can_join("(역주: 설명이다.)", "은 열 냥을 꺼냈다.", 0, opts) is False
+
+    # 닫는 인용부호: 확실한 후속 어절(종결부호 뒤는 인용/쉼표만)일 때만 잇는다
+    assert can_join("「천마신공」", "을 익혔다.", 0, opts) is True
+    assert can_join("『혈마전』", "에는 이렇게 적혀 있었다.", 0, opts) is True
+    assert can_join('그가 말한 "비전"', "을 이용하여", 0, opts) is True
+    assert can_join("그는 “정말이야?”", "라고 물었다.", 0, opts) is True
+    assert can_join("‘설마 그럴 리가…’", "라고 생각했다.", 0, opts) is True
+    assert can_join('"잠깐만"', "그가 손을 들었다.", 0, opts) is False
+    assert can_join('"잠깐만"', "이 사람은 누구인가.", 0, opts) is False
+    assert can_join('사람이야"', "철수가 고개를 끄덕였다.", 0, opts) is False
+    assert can_join('"여기 있소."', "은 열 냥을 꺼냈다.", 0, opts) is False
+    assert can_join("「천마신공」", "그가 검을 뽑았다.", 0, opts) is False
+
+
+def test_punct_mode_multiline_brackets() -> None:
+    opts = SegmentOptions()
+    inline = segment(["마교의 비전(秘", "傳)", "을 이용하여"], Mode.PUNCT.value, opts)
+    assert len(inline.paragraphs) == 1
+    assert inline.paragraphs[0].lines == ["마교의 비전(秘", "傳)", "을 이용하여"]
+
+    block = segment(["(역주: 긴 설명이", "여기서 끝난다)", "그는 돌아왔다."], Mode.PUNCT.value, opts)
+    assert len(block.paragraphs) == 2
+    assert block.paragraphs[0].lines == ["(역주: 긴 설명이", "여기서 끝난다)"]
+    assert block.paragraphs[1].lines == ["그는 돌아왔다."]
+
+    after_sentence = segment(
+        ["그는 웃었다. (물론", "거짓이었다)", "그리고 떠났다."], Mode.PUNCT.value, opts
+    )
+    assert len(after_sentence.paragraphs) == 2
+    assert after_sentence.paragraphs[0].lines == ["그는 웃었다. (물론", "거짓이었다)"]
+    assert after_sentence.paragraphs[1].lines == ["그리고 떠났다."]
+
+
+def test_clean_text_joins_hanja_paren_before_particle() -> None:
+    opts = CleanOptions(mode=Mode.AUTO.value, glue_mode=GlueMode.KIWI.value)
+    result = clean_text("마교의 비전(秘傳)\n을 이용하여\n", opts, _engine(GlueMode.KIWI.value))
+    assert result.text == "마교의 비전(秘傳)을 이용하여\n"
+    assert result.stats.paragraphs == 1
+    assert result.stats.no_space_joins == 1
+
+
+def test_punct_mode_preserves_short_bracket_lines_like_poems() -> None:
+    opts = SegmentOptions()
+    assert (
+        can_join(
+            "청산은은수초초(靑山隱隱水  )",
+            "추진강남초목조(秋盡江南草木凋)",
+            0,
+            opts,
+            wrap_width=73,
+        )
+        is False
+    )
+    assert can_join("마교의 비전(秘傳)", "을 이용하여", 0, opts, wrap_width=73) is True
+
+    filler_a = "하지만 마교의 경우 깨달음을 얻고자 노력할 필요도 없이 막강한 내공만으로도"
+    filler_b = "상대 고수들을 공격할 수 있고, 또 내공이 모자를 경우에도 문제 없이 사용한다."
+    lines: list[str] = []
+    for _ in range(13):
+        lines.extend([filler_a, filler_b])
+    lines.extend(
+        [
+            "",
+            "청산은은수초초(靑山隱隱水  )",
+            "추진강남초목조(秋盡江南草木凋)",
+            "이십사교명월야(二十四橋明月夜)",
+            "옥인하처교취소(玉人何處敎吹蕭)",
+            "",
+            "도 상대 고수들을 공격할 수 있고, 또 내공이 모자를 경우 마교의 비전(秘傳)",
+            "을 이용하여 순간적으로 자신의 공력을 증폭하여 사용할 수 있었다.",
+            "",
+            "에 맞춰 그것을 기반으로 성장한 무공으로 대부분이 불가(佛家)나 도가(道家)",
+            "계통의 무술들이 주종을 이뤘다.",
+        ]
+    )
+
+    seg = segment(lines, Mode.PUNCT.value, opts)
+    poem_paras = [p.lines for p in seg.paragraphs[-6:-2]]
+    assert poem_paras == [
+        ["청산은은수초초(靑山隱隱水  )"],
+        ["추진강남초목조(秋盡江南草木凋)"],
+        ["이십사교명월야(二十四橋明月夜)"],
+        ["옥인하처교취소(玉人何處敎吹蕭)"],
+    ]
+    assert seg.paragraphs[-2].lines == [
+        "도 상대 고수들을 공격할 수 있고, 또 내공이 모자를 경우 마교의 비전(秘傳)",
+        "을 이용하여 순간적으로 자신의 공력을 증폭하여 사용할 수 있었다.",
+    ]
+    assert seg.paragraphs[-1].lines == [
+        "에 맞춰 그것을 기반으로 성장한 무공으로 대부분이 불가(佛家)나 도가(道家)",
+        "계통의 무술들이 주종을 이뤘다.",
+    ]
+
+
 # ------------------------------------------------------------------- cleaner
 def test_clean_text_glues_with_space_mode() -> None:
     text = "  남\n자가 다가왔다.\n\n  다음 문단.\n"

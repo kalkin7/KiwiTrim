@@ -269,7 +269,7 @@ KiwiTrim/
 │  └─ requirements.txt
 ├─ tests/
 │  ├─ conftest.py             # pytest 경로 설정
-│  ├─ test_core.py            # 79개: 인코딩·분해·접합·저장·무결성·골든
+│  ├─ test_core.py            # 83개: 인코딩·분해·접합·저장·무결성·골든
 │  ├─ test_runtime.py         # 23개: 엔진 탐색·검증·미러링·설치 계획
 │  ├─ test_corpus.py          # 17개: 표기 학습·고유어 수집
 │  ├─ test_glossary.py        # 29개: 시리즈별 용어집·잠금·격리
@@ -297,7 +297,7 @@ KiwiTrim/
 ## 테스트
 
 ```powershell
-python -m pytest tests/test_core.py       # 로직·저장 무결성·골든 (79개)
+python -m pytest tests/test_core.py       # 로직·저장 무결성·골든 (83개)
 python -m pytest tests/test_runtime.py    # 엔진 탐색·검증·설치·미러링 (23개)
 python -m pytest tests/test_corpus.py     # 표기 학습·고유어 수집 (17개)
 python -m pytest tests/test_glossary.py   # 용어집 격리·잠금·병합 (29개)
@@ -306,7 +306,7 @@ python -m pytest tests/test_settings.py   # 설정 저장·이관·복구 (7개)
 python -m pytest tests/test_download.py   # 다운로더 체크섬·취소 (4개)
 python -m pytest tests/test_first_run.py  # 첫 실행 사전·엔진 설치 (8개)
 python -m pytest tests/test_ui.py         # 워커·정보 창·옵션·미리보기·상태·아이콘 (7개)
-python -m pytest tests                    # 전체 한 번에 (193개)
+python -m pytest tests                    # 전체 한 번에 (197개)
 ```
 
 가장 중요한 검증은 **골든 테스트**입니다. 서식 기반 모드 + 동일 옵션으로 처리한 결과가
