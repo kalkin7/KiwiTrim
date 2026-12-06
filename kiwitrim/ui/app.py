@@ -411,7 +411,9 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
         ):
             return
         # 승인은 **확인한 그 경로**(정규 키)에만 묶는다 — 실행 중 경로가 바뀌면 승인이 따라가지 않는다.
+        # 보호 목록(입력 경로 키)도 대화상자 전에 고정한다.
         approved = [destination_key(path) for path in existing]
+        protected = [destination_key(path) for path in paths]
 
         self.results.clear()
         for path in paths:
@@ -425,6 +427,7 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
                 self.events,
                 write=True,
                 approved=approved,
+                protected=protected,
             ),
             len(paths),
         )
@@ -598,8 +601,15 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
             return
 
         out_path = resolve_out_path(result.src, opts)
-        in_place = out_path == result.src
-        allow_existing = False
+        src_key = destination_key(result.src)
+        in_place = destination_key(out_path) == src_key
+        # 경로 키는 **대화상자 전에** 고정한다 — 그 사이 경로가 바뀌면 승인이 따라가지 않는다.
+        protected = [
+            destination_key(path)
+            for path in self.filelist.all_paths()
+            if destination_key(path) != src_key
+        ]
+        approved = False
         if in_place:
             if not messagebox.askyesno(
                 "원본 덮어쓰기",
@@ -607,6 +617,7 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
                 parent=self,
             ):
                 return
+            approved = True
         elif out_path.exists():
             if not messagebox.askyesno(
                 "덮어쓰기 확인",
@@ -614,7 +625,7 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
                 parent=self,
             ):
                 return
-            allow_existing = True
+            approved = True
         try:
             out_path = save_payload(
                 result.src,
@@ -623,8 +634,9 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
                 stamp=result.stamp,
                 source_digest=result.source_digest,
                 lossy=result.decode_lossy,
-                allow_existing=allow_existing,
+                allow_existing=approved,
                 confirm_in_place=in_place,
+                protected=protected,
             )
         except StorageError as exc:
             messagebox.showerror("저장 실패", str(exc), parent=self)

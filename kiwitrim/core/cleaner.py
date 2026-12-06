@@ -459,16 +459,20 @@ def save_payload(
     lossy: bool = False,
     allow_existing: bool = False,
     confirm_in_place: bool = False,
+    protected: Collection[str] = (),
 ) -> Path:
     """미리보기에서 계산해 둔 바이트를 실제 파일로 저장한다.
 
-    - `source_digest`(원본 sha256)를 주면 그 사이 원본이 바뀌었는지 확인한다
-      (크기·수정시각이 같아도 내용이 바뀐 경우를 잡는다).
-    - 원본과 같은 경로에 쓰려면 `confirm_in_place=True`가 필요하다(암묵적 덮어쓰기 금지).
+    - `source_digest`(원본 sha256)는 **필수**다. 교체 직전에 다시 확인한다.
+    - 원본과 같은 경로에 쓰려면 `confirm_in_place=True`가 필요하다.
+    - `protected`(목록의 다른 입력 경로 키)로는 쓰지 않는다.
     """
     _check_suffix(opts.normalized_suffix())
     out_path = resolve_out_path(src, opts)
-    same = _path_key(out_path) == _path_key(src)
+    out_key = _path_key(out_path)
+    same = out_key == _path_key(src)
+    if out_key in set(protected) and not same:
+        raise StorageError("목록의 다른 입력 파일과 같은 경로입니다. 저장하지 않았습니다.")
     if source_digest is not None and file_sha256(src) != source_digest:
         raise StorageError("원본이 미리보기 이후에 바뀌었습니다. 미리보기를 다시 만들어 주세요.")
     if stamp is not None and file_stamp(src) != stamp:
@@ -483,14 +487,19 @@ def save_payload(
         )
     if not same and out_path.exists() and not allow_existing:
         raise StorageError(f"{out_path.name}이(가) 이미 있습니다. 덮어쓰지 않았습니다.")
-    if same and opts.backup:
-        make_backup(src)
-        # 백업을 뜨는 동안 바뀌었을 수 있다 — 교체 직전에 한 번 더 확인한다.
-        if file_sha256(src) != source_digest:
+
+    def _verify() -> None:
+        # 임시 파일을 다 쓴 뒤, 교체 **직전**에 원본을 다시 확인한다.
+        if same and source_digest is not None and file_sha256(src) != source_digest:
             raise StorageError(
                 "원본이 저장 직전에 바뀌었습니다. 미리보기를 다시 만들어 주세요(백업은 남겨 두었습니다)."
             )
-    write_bytes_atomic(out_path, payload, replace=same or allow_existing)
+
+    if same and opts.backup:
+        make_backup(src)
+    write_bytes_atomic(
+        out_path, payload, replace=same or allow_existing, verify=_verify
+    )
     return out_path
 
 
@@ -599,21 +608,36 @@ def _write_and_commit(
     note: str,
     *,
     approved: bool = False,
+    protected: Collection[str] = (),
 ) -> None:
     """손실 방지 확인 → 백업 → 원자 저장 → 용어집 반영.
 
-    `approved`는 **이 특정 저장 경로**를 덮어쓰도록 사용자가 확인했다는 뜻이다.
-    확인이 없으면 이미 있는 파일을 건드리지 않고(원자적 no-clobber) 오류로 끝난다.
+    덮어쓰기 권한은 **경로 동일성으로 추론하지 않는다**: `덮어쓰기 모드`이거나
+    사용자가 그 경로를 승인(`approved`)한 경우에만 교체한다.
     """
     src = result.src
     out_path = result.out_path or src
-    in_place = _path_key(out_path) == _path_key(src)
+    src_key = _path_key(src)
+    out_key = _path_key(out_path)
+    in_place = out_key == src_key
+    overwrite_mode = opts.output_mode == OUTPUT_OVERWRITE
+
     if result.decode_lossy and in_place:
         result.status = "error"
         result.message = (
             "원본을 손실 없이 읽지 못했습니다(인코딩 판정 실패). 원본을 덮어쓰지 않았습니다. "
             "'원본과 동일' 대신 저장 인코딩을 직접 지정해 다시 시도해 주세요."
         )
+        return
+    if in_place and not (overwrite_mode or approved):
+        result.status = "error"
+        result.message = (
+            "저장 경로가 원본과 같아졌습니다(접미사·저장 폴더 확인). 원본을 덮어쓰지 않았습니다."
+        )
+        return
+    if out_key != src_key and out_key in set(protected) and not approved:
+        result.status = "error"
+        result.message = "목록의 다른 입력 파일과 같은 경로입니다. 저장하지 않았습니다."
         return
     if not in_place and out_path.exists() and not approved:
         result.status = "error"
@@ -626,8 +650,10 @@ def _write_and_commit(
     try:
         if in_place and opts.backup:
             result.backup_path = make_backup(src)
-        # 승인된 덮어쓰기만 교체한다. 아니면 원자적 no-clobber(경쟁 방지).
-        write_bytes_atomic(out_path, payload, replace=in_place or approved)
+        # 승인·덮어쓰기 모드에서만 교체, 아니면 원자적 no-clobber 발행.
+        write_bytes_atomic(
+            out_path, payload, replace=(overwrite_mode or approved or in_place)
+        )
     except StorageError as exc:
         result.status = "error"
         result.message = str(exc)
@@ -652,6 +678,7 @@ def process_file(
     progress: ProgressFn | None = None,
     allow_existing: bool = False,
     approved: Collection[str] = (),
+    protected: Collection[str] = (),
 ) -> JobResult:
     """파일 하나를 읽어 정리하고(옵션에 따라) 저장한다.
 
@@ -683,7 +710,9 @@ def process_file(
     if opts.learn_style:
         series = _series_glossary(src, opts)
         _record_glossary(engine, series, staged)
-        engine.extend_glossary(staged.words_for(series))
+        if write:
+            # 미리보기는 공유 엔진 상태를 바꾸지 않는다(저장된 실행만 반영).
+            engine.extend_glossary(staged.words_for(series))
 
     payload, encoding, note, encoding_changed = _encode_clean(clean, opts, decoded)
     result = JobResult(
@@ -720,6 +749,7 @@ def process_file(
         opts,
         note,
         approved=allow_existing or _path_key(out_path) in set(approved),
+        protected=protected,
     )
     if result.status == "ok" and not result.message and clean.stats.junctions == 0:
         result.message = "이어붙일 줄이 없었습니다."

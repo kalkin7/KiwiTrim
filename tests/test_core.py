@@ -601,6 +601,78 @@ def test_atomic_write_no_clobber(tmp_path: Path) -> None:
     assert fresh.read_bytes() == b"new"
 
 
+def test_writer_does_not_infer_permission_from_same_path(tmp_path: Path) -> None:
+    """경로가 같아졌다는 사실만으로 원본을 덮어쓰지 않는다(승인·모드가 필요)."""
+    from kiwitrim.core.cleaner import GlossaryStaging, JobResult, _write_and_commit
+
+    src = tmp_path / "a.txt"
+    src.write_text("가", encoding="utf-8")
+    result = JobResult(src=src, out_path=src)
+
+    _write_and_commit(result, b"new", GlossaryStaging(), CleanOptions(), "")
+
+    assert result.status == "error"
+    assert src.read_text(encoding="utf-8") == "가"
+
+
+def test_writer_protects_other_inputs(tmp_path: Path) -> None:
+    """저장 경로가 목록의 다른 입력이면 승인이 없으면 쓰지 않는다."""
+    from kiwitrim.core.cleaner import GlossaryStaging, JobResult, _write_and_commit
+
+    first = tmp_path / "a.txt"
+    second = tmp_path / "b.txt"
+    first.write_text("가", encoding="utf-8")
+    second.write_text("나", encoding="utf-8")
+    result = JobResult(src=first, out_path=second)
+
+    _write_and_commit(
+        result,
+        b"new",
+        GlossaryStaging(),
+        CleanOptions(),
+        "",
+        protected=[destination_key(second)],
+    )
+
+    assert result.status == "error"
+    assert second.read_text(encoding="utf-8") == "나"
+
+
+def test_preview_does_not_publish_learned_terms(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """미리보기는 공유 엔진에 학습 단어를 넣지 않는다."""
+    from kiwitrim.core import cleaner
+
+    src = tmp_path / "01권.txt"
+    src.write_text("가나\n", encoding="utf-8")
+    engine = _engine()
+    engine.set_glossary(())
+
+    def fake_record(_engine, series, staged):
+        staged.merge(series, {"천마신교"})
+        return ["천마신교"]
+
+    monkeypatch.setattr(cleaner, "_record_glossary", fake_record)
+
+    result = process_file(src, CleanOptions(learn_style=True), engine, write=False)
+
+    assert result.status == "skipped"
+    assert "천마신교" not in engine._glossary
+
+
+def test_process_file_rejects_blank_suffix_in_custom_dir(tmp_path: Path) -> None:
+    """저장 폴더가 원본 폴더이고 접미사가 비면 원본 덮어쓰기가 되므로 거부한다."""
+    src = tmp_path / "01권.txt"
+    src.write_text("가나\n", encoding="utf-8")
+    opts = CleanOptions(output_mode="custom_dir", out_dir=str(tmp_path), suffix="")
+
+    result = process_file(src, opts, _engine())
+
+    assert result.status == "error"
+    assert src.read_text(encoding="utf-8") == "가나\n"
+
+
 def test_backup_rotation_and_restore() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         target = Path(tmp) / "a.txt"

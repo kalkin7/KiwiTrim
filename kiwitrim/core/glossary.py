@@ -19,10 +19,10 @@ import os
 import re
 import shutil
 import sys
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
-from .storage import FileLock, StorageError, atomic_write_text, file_stamp
+from .storage import FileLock, StorageError, atomic_write_text, file_sha256, file_stamp
 
 GLOSSARY_NAME = "glossary.txt"
 SERIES_DIR_NAME = "glossary"
@@ -169,27 +169,35 @@ def read_glossary(path: Path | None = None) -> dict[str, str]:
         return {}
 
 
-def _read_for_update(target: Path) -> dict[str, str]:
-    """갱신용 읽기. 없는 파일은 빈 사전, **읽을 수 없는 파일은 오류**다.
+def _read_for_update(target: Path) -> tuple[dict[str, str], str | None]:
+    """갱신용 읽기. (단어, 읽은 내용의 sha256).
 
-    읽을 수 없는 용어집을 빈 것으로 보고 덮어쓰면 사용자의 기존 단어가 사라진다.
+    없는 파일은 빈 사전, **읽을 수 없는 파일은 오류**다.
     """
     if not target.exists():
-        return {}
+        return {}, None
     try:
-        return _parse(target.read_text(encoding="utf-8"))
+        data = target.read_bytes()
+        text = data.decode("utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise GlossaryError(
             f"용어집을 읽지 못했습니다({target}): {exc}. "
             "파일을 고치거나 백업한 뒤 다시 시도해 주세요."
         ) from exc
+    return _parse(text), hashlib.sha256(data).hexdigest()
 
 
-def _write_unlocked(words: dict[str, str], target: Path, *, replace: bool = True) -> None:
+def _write_unlocked(
+    words: dict[str, str],
+    target: Path,
+    *,
+    replace: bool = True,
+    verify: Callable[[], None] | None = None,
+) -> None:
     """잠금을 이미 잡은 상태에서 용어집을 원자적으로 저장한다."""
     body = "".join(f"{word}\t{tag}\n" for word, tag in sorted(words.items()) if word)
     try:
-        atomic_write_text(target, HEADER + body, replace=replace)
+        atomic_write_text(target, HEADER + body, replace=replace, verify=verify)
     except (StorageError, OSError) as exc:
         raise GlossaryError(
             f"용어집을 저장하지 못했습니다({target}): {exc}. "
@@ -197,18 +205,34 @@ def _write_unlocked(words: dict[str, str], target: Path, *, replace: bool = True
         ) from exc
 
 
-def _write_checked(current: dict[str, str], target: Path, stamp: tuple[int, int] | None) -> None:
+def _write_checked(
+    current: dict[str, str],
+    target: Path,
+    stamp: tuple[int, int] | None,
+    digest: str | None = None,
+) -> None:
     """읽은 뒤에 파일이 바뀌었으면 쓰지 않는다.
 
     다른 편집기·동기화 클라이언트가 만든/바꿔 놓은 용어집을 모르는 사이에
-    덮어쓰지 않도록, 읽을 때의 지문과 지금을 비교한다. 읽을 때 파일이 없었다면
-    `replace=False`로 **원자적 생성**을 시도해 경쟁에서도 덮어쓰지 않는다.
+    덮어쓰지 않도록, 읽을 때의 지문(크기·시각)과 **내용 해시**를 모두 본다.
+    파일이 없었다면 `replace=False`(원자적 발행)로 경쟁에서도 덮어쓰지 않는다.
     """
     if file_stamp(target) != stamp:
         raise GlossaryError(
             f"용어집이 그 사이에 바뀌었습니다({target}). 잠시 뒤 다시 시도해 주세요."
         )
-    _write_unlocked(current, target, replace=stamp is not None)
+    if stamp is None or digest is None:
+        _write_unlocked(current, target, replace=stamp is not None)
+        return
+
+    def _verify() -> None:
+        # 임시 파일을 다 쓴 뒤, 교체 **직전**에 다시 확인한다(같은 크기·시각 변경 포함).
+        if file_sha256(target) != digest:
+            raise GlossaryError(
+                f"용어집이 저장 직전에 바뀌었습니다({target}). 잠시 뒤 다시 시도해 주세요."
+            )
+
+    _write_unlocked(current, target, replace=True, verify=_verify)
 
 
 @contextlib.contextmanager
@@ -241,7 +265,7 @@ def merge_glossary(
     target = path or default_path()
     with _locked(target):
         stamp = file_stamp(target)
-        current = _read_for_update(target)
+        current, digest = _read_for_update(target)
         before = len(current)
         for word in new_words:
             word = word.strip()
@@ -249,7 +273,7 @@ def merge_glossary(
                 current.setdefault(word, tag)
         added = len(current) - before
         if added:
-            _write_checked(current, target, stamp)
+            _write_checked(current, target, stamp, digest)
         return added, len(current)
 
 
@@ -261,16 +285,16 @@ def import_series_glossary(source: Path, target: Path) -> tuple[int, int]:
     """
     if not source.is_file():
         raise GlossaryError(f"가져올 용어집이 없습니다: {source}")
-    incoming = _read_for_update(source)
+    incoming, _source_digest = _read_for_update(source)
     with _locked(target):
         stamp = file_stamp(target)
-        current = _read_for_update(target)
+        current, digest = _read_for_update(target)
         before = len(current)
         for word, tag in incoming.items():
             current.setdefault(word, tag)
         added = len(current) - before
         if added:
-            _write_checked(current, target, stamp)
+            _write_checked(current, target, stamp, digest)
         return added, len(current)
 
 
@@ -286,9 +310,9 @@ def prune_glossary(
     target = path or default_path()
     with _locked(target):
         stamp = file_stamp(target)
-        current = _read_for_update(target)
+        current, digest = _read_for_update(target)
         kept = {word: tag for word, tag in current.items() if word not in targets}
         removed = len(current) - len(kept)
         if removed:
-            _write_checked(kept, target, stamp)
+            _write_checked(kept, target, stamp, digest)
         return removed

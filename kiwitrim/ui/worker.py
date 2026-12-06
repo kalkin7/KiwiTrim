@@ -42,6 +42,7 @@ class CleanWorker(threading.Thread):
         keep_text: bool = False,
         allow_existing: bool = False,
         approved: list[str] | None = None,
+        protected: list[str] | None = None,
     ) -> None:
         super().__init__(daemon=True, name="KiwiTrimWorker")
         self.engine = engine
@@ -52,6 +53,7 @@ class CleanWorker(threading.Thread):
         self.keep_text = keep_text
         self.allow_existing = allow_existing
         self.approved = list(approved or [])
+        self.protected = list(protected or [])
         self.cancel_event = threading.Event()
 
     def cancel(self) -> None:
@@ -91,6 +93,7 @@ class CleanWorker(threading.Thread):
                     keep_text=self.keep_text,
                     allow_existing=self.allow_existing,
                     approved=self.approved,
+                    protected=self.protected,
                     progress=lambda fraction, i=index, p=path: self._emit(
                         "job_progress", path=p, index=i, total=total, progress=fraction
                     ),

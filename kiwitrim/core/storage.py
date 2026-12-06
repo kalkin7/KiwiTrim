@@ -16,6 +16,7 @@ import shutil
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import IO, Self
 
@@ -78,17 +79,20 @@ def _temp_beside(path: Path) -> Path:
     return Path(name)
 
 
-def atomic_write_bytes(path: Path, data: bytes, *, replace: bool = True) -> None:
+def atomic_write_bytes(
+    path: Path,
+    data: bytes,
+    *,
+    replace: bool = True,
+    verify: Callable[[], None] | None = None,
+) -> None:
     """원자적으로 저장한다.
 
-    - `replace=True`: 같은 폴더의 고유한 임시 파일에 쓴 뒤 `os.replace`로 교체
-    - `replace=False`: `O_CREAT|O_EXCL`로 **자리를 원자적으로 확보**한 뒤 내용을 쓴다.
-      이미 있으면 반드시 실패한다(대체 경로 없음 — 어떤 파일 시스템에서도 덮어쓰지 않는다).
+    - 항상 같은 폴더의 **고유한 임시 파일**에 먼저 쓰고 sync한다(부분 출력 노출 없음)
+    - `verify`는 교체 직전에 호출된다(경쟁 재확인용)
+    - `replace=False`면 임시 파일을 **덮어쓰지 않는 원자적 발행**으로 옮긴다
+      (Windows `os.rename`, POSIX `os.link`). 이미 있으면 반드시 실패한다.
     """
-    if not replace:
-        _exclusive_write(path, data)
-        return
-
     tmp: Path | None = None
     try:
         tmp = _temp_beside(path)
@@ -96,7 +100,12 @@ def atomic_write_bytes(path: Path, data: bytes, *, replace: bool = True) -> None
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp, path)
+        if verify is not None:
+            verify()
+        if replace:
+            os.replace(tmp, path)
+        else:
+            _publish_no_replace(tmp, path)
         tmp = None
     except OSError as exc:
         raise StorageError(f"{path.name} 저장 실패: {exc.strerror or exc}") from exc
@@ -106,31 +115,34 @@ def atomic_write_bytes(path: Path, data: bytes, *, replace: bool = True) -> None
                 tmp.unlink(missing_ok=True)
 
 
-def _exclusive_write(path: Path, data: bytes) -> None:
-    """대상이 없을 때만 생성해 쓴다(`O_EXCL`). 있으면 절대 대체하지 않는다."""
+def _publish_no_replace(tmp: Path, path: Path) -> None:
+    """임시 파일을 **대상이 없을 때만** 원자적으로 발행한다(대체 경로 없음).
+
+    Windows `os.rename`은 대상이 있으면 실패하고, POSIX는 `os.link`가 원자적이다.
+    성공해도 대상 경로에는 항상 완성된 내용만 보인다(부분 출력 없음).
+    """
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        handle = os.fdopen(
-            os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666), "wb"
-        )
+        if os.name == "nt":
+            os.rename(tmp, path)
+        else:
+            os.link(tmp, path)
+            with contextlib.suppress(OSError):
+                tmp.unlink()
     except FileExistsError as exc:
         raise StorageError(f"{path.name}이(가) 이미 있습니다. 덮어쓰지 않았습니다.") from exc
     except OSError as exc:
         raise StorageError(f"{path.name} 저장 실패: {exc.strerror or exc}") from exc
-    try:
-        with handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-    except OSError as exc:
-        with contextlib.suppress(OSError):
-            path.unlink(missing_ok=True)
-        raise StorageError(f"{path.name} 저장 실패: {exc.strerror or exc}") from exc
 
 
-def atomic_write_text(path: Path, text: str, *, replace: bool = True) -> None:
+def atomic_write_text(
+    path: Path,
+    text: str,
+    *,
+    replace: bool = True,
+    verify: Callable[[], None] | None = None,
+) -> None:
     """UTF-8 텍스트를 원자적으로 저장한다(개행은 변환하지 않는다)."""
-    atomic_write_bytes(path, text.encode("utf-8"), replace=replace)
+    atomic_write_bytes(path, text.encode("utf-8"), replace=replace, verify=verify)
 
 
 # 이전 이름 유지(호출부가 여러 곳이다).

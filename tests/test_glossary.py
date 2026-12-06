@@ -180,7 +180,7 @@ def test_write_glossary_reports_failure(tmp_path: Path, monkeypatch) -> None:
     """저장 실패를 조용히 삼키지 않는다(사용자에게 알려야 한다)."""
     from kiwitrim.core import glossary
 
-    def boom(_path, _text, *, replace: bool = True) -> None:
+    def boom(_path, _text, *, replace: bool = True, verify=None) -> None:
         raise OSError("액세스 거부")
 
     monkeypatch.setattr(glossary, "atomic_write_text", boom)
@@ -295,6 +295,31 @@ def test_write_checked_refuses_changed_stamp(tmp_path: Path) -> None:
         glossary._write_checked({}, target, stamp)
 
     assert "바뀜" in target.read_text(encoding="utf-8")
+
+
+def test_glossary_write_checks_content_digest(tmp_path: Path) -> None:
+    """크기·수정시각이 같아도 내용이 다르면(해시 지문) 쓰지 않는다."""
+    import os
+
+    from kiwitrim.core import glossary
+    from kiwitrim.core.glossary import GlossaryError
+    from kiwitrim.core.storage import file_sha256, file_stamp
+
+    target = tmp_path / "g.txt"
+    target.write_text("# A\n천마신교\tNNG\n", encoding="utf-8")
+    stamp = file_stamp(target)
+    assert stamp is not None
+    digest = file_sha256(target)
+    before_len = len(target.read_bytes())
+    replaced = "# A\n암흑마교\tNNG\n"  # 같은 바이트 길이(개행 변환 포함)
+    target.write_text(replaced, encoding="utf-8")
+    assert len(target.read_bytes()) == before_len
+    os.utime(target, ns=(stamp[1], stamp[1]))  # mtime까지 되돌린다
+
+    with pytest.raises(GlossaryError):
+        glossary._write_checked({"마공": "NNG"}, target, stamp, digest)
+
+    assert target.read_text(encoding="utf-8") == replaced
 
 
 def test_engine_reloads_when_series_changes(tmp_path: Path) -> None:
