@@ -6,6 +6,8 @@ import queue
 import sys
 import tkinter as tk
 from pathlib import Path
+from tkinter import font as tkfont
+from tkinter import ttk
 
 import pytest
 
@@ -19,6 +21,7 @@ from kiwitrim.core.runtime import RuntimeInfo, RuntimeSource
 from kiwitrim.core.segment import Mode
 from kiwitrim.core.settings import AppSettings
 from kiwitrim.ui.app import KiwiTrimApp
+from kiwitrim.ui.filelist import _COLUMN_SAMPLES, _TREE_STYLE, FileList
 from kiwitrim.ui.info import InfoDialog
 from kiwitrim.ui.options import OptionsPanel
 from kiwitrim.ui.preview import PreviewWindow
@@ -123,3 +126,17 @@ def test_app_startup_preserves_kiwi_status_label(tmp_path: Path, monkeypatch) ->
         assert "0.23.1" in app.kiwi_var.get()
     finally:
         app.destroy()
+
+
+def test_filelist_scales_rowheight_and_columns_for_font() -> None:
+    root = _make_root()
+    try:
+        fl = FileList(root)
+        font = tkfont.nametofont("TkDefaultFont")
+        linespace = int(font.metrics("linespace"))
+        rowheight = int(ttk.Style(root).lookup(_TREE_STYLE, "rowheight"))
+        assert rowheight >= linespace + 6
+        for col in ("enc", "size", "lines", "mode", "status"):
+            assert int(fl.tree.column(col, "width")) > font.measure(_COLUMN_SAMPLES[col])
+    finally:
+        root.destroy()

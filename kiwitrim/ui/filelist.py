@@ -6,6 +6,7 @@ import tkinter as tk
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from tkinter import font as tkfont
 from tkinter import ttk
 from typing import Literal
 
@@ -22,6 +23,8 @@ STATUS_WARN = "확인 필요"
 
 _Anchor = Literal["nw", "n", "ne", "w", "center", "e", "sw", "s", "se"]
 
+_TREE_STYLE = "KiwiTrim.Treeview"
+
 _COLUMNS: tuple[tuple[str, str, int, _Anchor], ...] = (
     ("name", "파일명", 320, "w"),
     ("enc", "인코딩", 90, "center"),
@@ -30,6 +33,15 @@ _COLUMNS: tuple[tuple[str, str, int, _Anchor], ...] = (
     ("mode", "규칙", 150, "center"),
     ("status", "상태", 90, "center"),
 )
+
+_COLUMN_SAMPLES: dict[str, str] = {
+    "name": "묵향 01권_샘플_파일명.txt",
+    "enc": "UTF-8 BOM",
+    "size": "999.9 KB → 999.9 KB",
+    "lines": "123456 → 123456",
+    "mode": "문장부호 기반 (범용)",
+    "status": "확인 필요",
+}
 
 
 @dataclass(frozen=True)
@@ -60,16 +72,32 @@ class FileList(ttk.Frame):
         self._on_activate = on_activate
         self._on_drop = on_drop
 
+        font = tkfont.nametofont("TkDefaultFont")
+        linespace = max(16, int(font.metrics("linespace")))
+        rowheight = max(24, linespace + 8)
+        pad = max(20, linespace)
+        ttk.Style(self).configure(_TREE_STYLE, rowheight=rowheight)
+
         self.tree = ttk.Treeview(
             self,
+            style=_TREE_STYLE,
             columns=[c[0] for c in _COLUMNS],
             show="headings",
             selectmode="extended",
             height=12,
         )
-        for key, title, width, anchor in _COLUMNS:
+        for key, title, base_width, anchor in _COLUMNS:
+            sample = _COLUMN_SAMPLES.get(key, title)
+            measured = max(font.measure(title), font.measure(sample)) + pad
+            width = max(base_width, measured)
             self.tree.heading(key, text=title)
-            self.tree.column(key, width=width, anchor=anchor, stretch=(key == "name"))
+            self.tree.column(
+                key,
+                width=width,
+                minwidth=min(width, max(60, base_width)),
+                anchor=anchor,
+                stretch=(key == "name"),
+            )
 
         scroll = ttk.Scrollbar(self, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=scroll.set)
