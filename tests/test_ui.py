@@ -20,7 +20,7 @@ from kiwitrim.core.glue import GlueEngine, GlueMode
 from kiwitrim.core.runtime import RuntimeInfo, RuntimeSource
 from kiwitrim.core.segment import Mode
 from kiwitrim.core.settings import AppSettings
-from kiwitrim.ui.app import KiwiTrimApp
+from kiwitrim.ui.app import KiwiTrimApp, app_icon_path
 from kiwitrim.ui.filelist import _COLUMN_SAMPLES, _TREE_STYLE, FileList
 from kiwitrim.ui.info import InfoDialog
 from kiwitrim.ui.options import OptionsPanel
@@ -140,3 +140,19 @@ def test_filelist_scales_rowheight_and_columns_for_font() -> None:
             assert int(fl.tree.column(col, "width")) > font.measure(_COLUMN_SAMPLES[col])
     finally:
         root.destroy()
+
+
+def test_app_icon_resolves_and_applies(tmp_path: Path, monkeypatch) -> None:
+    icon = app_icon_path()
+    assert icon is not None
+    assert icon.is_file()
+    assert icon.stat().st_size > 10_000
+
+    monkeypatch.setenv("KIWITRIM_HOME", str(tmp_path))
+    monkeypatch.setattr("kiwitrim.ui.app.resolve", lambda *_a, **_k: None)
+    app = KiwiTrimApp()
+    app.withdraw()
+    try:
+        app._apply_icon()
+    finally:
+        app.destroy()

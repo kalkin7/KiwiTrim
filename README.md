@@ -277,7 +277,7 @@ KiwiTrim/
 │  ├─ test_settings.py        #  7개: 설정 저장·이관·복구
 │  ├─ test_download.py        #  4개: 다운로더 체크섬·취소·원자적 교체
 │  ├─ test_first_run.py       #  8개: 첫 실행 사전·엔진 자동 설치
-│  └─ test_ui.py              #  6개: 워커·정보 창·옵션·미리보기·상태 표시·DPI 목록
+│  └─ test_ui.py              #  7개: 워커·정보 창·옵션·미리보기·상태 표시·DPI 목록·아이콘
 ├─ tools/
 │  ├─ make_assets.py          # 아이콘/스플래시 생성 (Pillow)
 │  ├─ make_lexicon_asset.py   # 우리말샘 ZIP → 명사 사전 자산 생성
@@ -305,8 +305,8 @@ python -m pytest tests/test_lexicon.py    # 일반어 사전 파싱·로드·분
 python -m pytest tests/test_settings.py   # 설정 저장·이관·복구 (7개)
 python -m pytest tests/test_download.py   # 다운로더 체크섬·취소 (4개)
 python -m pytest tests/test_first_run.py  # 첫 실행 사전·엔진 설치 (8개)
-python -m pytest tests/test_ui.py         # 워커·정보 창·옵션·미리보기·상태 (6개)
-python -m pytest tests                    # 전체 한 번에 (192개)
+python -m pytest tests/test_ui.py         # 워커·정보 창·옵션·미리보기·상태·아이콘 (7개)
+python -m pytest tests                    # 전체 한 번에 (193개)
 ```
 
 가장 중요한 검증은 **골든 테스트**입니다. 서식 기반 모드 + 동일 옵션으로 처리한 결과가

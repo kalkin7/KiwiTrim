@@ -1,5 +1,12 @@
 # 변경 기록 — KiwiTrim
 
+## v1.3.4 — 2026-12-06 — 커스텀 앱 아이콘 내장·창 아이콘 적용·분석 기록(D10)
+
+- **커스텀 아이콘 내장 및 런타임 창 아이콘 적용**: 멀티 해상도(16×16~256×256) 커스텀 아이콘을 `kiwitrim/assets/kiwitrim.ico`에 내장하고, `ui/app.py`(`app_icon_path` / `_apply_icon`)에서 `iconbitmap(default=...)`로 메인 창·하위 대화상자·작업 표시줄 전체에 적용했다.
+- **자산 생성기 아이콘 보호**: `tools/make_assets.py`가 `--force-icon` 없이는 기존 `kiwitrim.ico`를 덮어쓰지 않도록 수정했다.
+- **설계 결정 기록(D10)**: `묵향 01권`의 `꿈이무림일통(武林一統)` 원본 오타 사례와 `Kiwi.space()` + 고유어 2단계 재결합 실측 결과(8,854건 중 65.3% 정상어 오분할, 재결합 후에도 서술격 결합 고유어·소수 인명·축약형 파괴 잔존)를 `docs/DECISIONS.md`에 기록했다.
+- 회귀 테스트 추가 (`tests/test_ui.py::test_app_icon_resolves_and_applies`, 테스트 192 → **193개**).
+
 ## v1.3.3 — 2026-12-06 — 고해상도(High-DPI) 파일 목록 행 높이·열 너비 보정
 
 - **파일 목록 행 높이 자동 계산** (`ui/filelist.py`): DPI 인식이 켜진 고해상도 화면에서 `ttk.Treeview` 기본 행 높이(20px)가 글꼴 높이(예: 150%~200% 배율 25px)보다 작아 위아래 줄이 겹쳐 보이던 문제를 수정했다(`rowheight = max(24, linespace + 8)`).

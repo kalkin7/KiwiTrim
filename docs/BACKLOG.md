@@ -104,7 +104,7 @@
 | 항목 | 값 |
 |---|---|
 | 샘플 처리 | 1297줄 → 807줄, 접합 550곳(띄움 228/붙임 322), 1.4초 |
-| 테스트 | 9개 파일 192개 (`python -m pytest tests`, 약 10초) |
+| 테스트 | 9개 파일 193개 (`python -m pytest tests`, 약 10초) |
 | 빌드 | full 26초 / slim 10초 (콜드 `-Clean` 포함) |
 | 산출물 | `KiwiTrim.exe`(slim 11.9MB) / `KiwiTrim-full.exe`(full 100.4MB) |
 | 엔진 설치 | 2.2초, 약 100MB 다운로드 |

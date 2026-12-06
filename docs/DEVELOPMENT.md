@@ -23,8 +23,8 @@ python -m kiwitrim.selftest              # 환경 점검 (kiwi_ready=true 확인
 | 설정·이관 | `python -m pytest tests/test_settings.py` | **7/7 통과** |
 | 다운로드 | `python -m pytest tests/test_download.py` | **4/4 통과** |
 | 첫 실행 | `python -m pytest tests/test_first_run.py` | **8/8 통과** |
-| UI·워커 | `python -m pytest tests/test_ui.py` | **6/6 통과** |
-| (전체) `python -m pytest tests` | 9파일 | **192개 통과** |
+| UI·워커 | `python -m pytest tests/test_ui.py` | **7/7 통과** |
+| (전체) `python -m pytest tests` | 9파일 | **193개 통과** |
 | 전체(창 생성 포함) | `python -m kiwitrim.selftest` | `kiwi_ready: true`, `ui_built: true`, `problems: []` |
 
 `pytest`가 `pyproject.toml`의 `pythonpath` 설정을 사용해 경로를 자동으로 맞춥니다.
@@ -70,7 +70,7 @@ python tools\capture_screens.py --only gif  # 일부만 (main|preview|gif|runtim
 # 2) 저장소 공개(최초 1회)
 gh repo create kalkin7/KiwiTrim --public --source . --remote origin --push
 # 3) 릴리스 자산 업로드(고정 URL: /releases/latest/download/<파일명>)
-gh release create v1.3.3 --title "v1.3.3 — 고해상도(High-DPI) 파일 목록 행 높이·열 너비 보정" --notes-file <노트> `
+gh release create v1.3.4 --title "v1.3.4 — 커스텀 앱 아이콘 내장·창 아이콘 적용" --notes-file <노트> `
   kiwitrim\assets\urimalsaem_nouns.txt.gz kiwitrim\assets\urimalsaem_nouns.json kiwitrim\assets\NOTICE_urimalsaem.txt
 # 4) slim onefile 빌드(기본) + 자체 점검
 pwsh -File kiwitrim\build.ps1

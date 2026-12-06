@@ -6,6 +6,7 @@ import contextlib
 import ctypes
 import os
 import queue
+import sys
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -69,6 +70,20 @@ SW_SHOWNORMAL = 1
 SHELL_EXEC_SUCCESS = 32
 
 
+def app_icon_path() -> Path | None:
+    """앱 창·작업 표시줄용 아이콘(`kiwitrim.ico`) 경로를 찾는다."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    candidates: list[Path] = []
+    if meipass:
+        candidates.append(Path(str(meipass)) / "kiwitrim" / "assets" / "kiwitrim.ico")
+        candidates.append(Path(str(meipass)) / "assets" / "kiwitrim.ico")
+    candidates.append(Path(__file__).resolve().parent.parent / "assets" / "kiwitrim.ico")
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def shell_open(target: Path) -> bool:
     """탐색기로 폴더를 연다(콘솔 창을 만들지 않는다)."""
     if not hasattr(ctypes, "windll"):
@@ -101,6 +116,7 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
         self.runtime: RuntimeInfo | None = None
 
         self.title(APP_TITLE)
+        self._apply_icon()
         self.minsize(860, 640)
         if self.settings.window_geometry:
             with contextlib.suppress(tk.TclError):
@@ -122,6 +138,14 @@ class KiwiTrimApp(_ROOT_BASE):  # type: ignore[misc,valid-type]
         )
 
     # ------------------------------------------------------------------ 구성
+    def _apply_icon(self) -> None:
+        """메인 창과 모든 하위 대화상자에 앱 아이콘을 적용한다."""
+        icon = app_icon_path()
+        if icon is None:
+            return
+        with contextlib.suppress(tk.TclError, OSError):
+            self.iconbitmap(default=str(icon))
+
     def _build_menu(self) -> None:
         menubar = tk.Menu(self)
 

@@ -95,7 +95,11 @@ def make_splash() -> Path:
 
 def main() -> int:
     ASSETS.mkdir(parents=True, exist_ok=True)
-    icon = make_icon()
+    icon = ASSETS / "kiwitrim.ico"
+    if "--force-icon" in sys.argv or not icon.is_file():
+        icon = make_icon()
+    else:
+        print(f"icon   : {icon} (기존 아이콘 유지; 덮어쓰려면 --force-icon)")
     splash = make_splash()
     print(f"icon   : {icon} ({icon.stat().st_size} bytes)")
     print(f"splash : {splash} ({splash.stat().st_size} bytes)")
