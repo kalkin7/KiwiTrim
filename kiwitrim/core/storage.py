@@ -136,6 +136,40 @@ def _hash_stream(handle: int) -> str:
     return digest.hexdigest()
 
 
+def _change_time(handle: int) -> int | None:
+    """파일이 마지막으로 **변경된 시각**(내용만 바꾸고 mtime을 되뒤려도 증가).
+
+    POSIX는 `st_ctime_ns`, Windows는 `FILE_BASIC_INFO.ChangeTime`을 쓴다
+    (`st_ctime`은 Windows에서 생성 시각이라 쓸 수 없다). 몰라보면 None.
+    """
+    if os.name != "nt":
+        try:
+            return int(os.fstat(handle).st_ctime_ns)
+        except (AttributeError, OSError):
+            return None
+    try:  # pragma: no cover - 플랫폼 분기
+        import ctypes
+        import msvcrt
+
+        class _FileBasicInfo(ctypes.Structure):
+            _fields_ = [
+                ("CreationTime", ctypes.c_longlong),
+                ("LastAccessTime", ctypes.c_longlong),
+                ("LastWriteTime", ctypes.c_longlong),
+                ("ChangeTime", ctypes.c_longlong),
+                ("FileAttributes", ctypes.c_uint),
+            ]
+
+        raw = msvcrt.get_osfhandle(handle)
+        info = _FileBasicInfo()
+        ok = ctypes.windll.kernel32.GetFileInformationByHandleEx(  # type: ignore[attr-defined]
+            ctypes.c_void_p(raw), 0, ctypes.byref(info), ctypes.sizeof(info)
+        )
+        return int(info.ChangeTime) if ok else None
+    except Exception:  # noqa: BLE001 - 변경 시각을 못 얻으면 다른 확인에 맡긴다
+        return None
+
+
 def sha256_stable(path: Path, identity: tuple[int, int] | None = None) -> str:
     """한 핸들로 해시하고, **읽는 동안** 파일이 바뀌지 않았는지 확인한다.
 
@@ -150,6 +184,7 @@ def sha256_stable(path: Path, identity: tuple[int, int] | None = None) -> str:
         before = os.fstat(handle)
         if identity is not None and (before.st_dev, before.st_ino) != identity:
             raise StorageError("대상 파일이 확인 이후에 바뀌었습니다. 저장하지 않았습니다.")
+        change_before = _change_time(handle)
         # 같은 핸들로 **두 번** 해시한다. 크기·수정시각을 되돌리는 편집이라도
         # 해시 중에 내용이 바뀌면 두 결과가 달라진다.
         first = _hash_stream(handle)
@@ -160,6 +195,16 @@ def sha256_stable(path: Path, identity: tuple[int, int] | None = None) -> str:
                 "저장 대상 내용이 확인 중에 바뀌었습니다. 저장하지 않았습니다."
             )
         after = os.fstat(handle)
+        change_after = _change_time(handle)
+        if (
+            change_before is not None
+            and change_after is not None
+            and change_after != change_before
+        ):
+            # 크기·mtime을 되돌려도 파일 시스템의 변경 시각은 움직인다.
+            raise StorageError(
+                "저장 대상 내용이 확인 중에 바뀌었습니다. 저장하지 않았습니다."
+            )
         if (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
             raise StorageError(
                 "저장 대상이 확인 중에 바뀌었습니다. 저장하지 않았습니다."

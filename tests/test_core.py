@@ -874,6 +874,36 @@ def test_sha256_stable_double_pass_detects_same_size_edit(
     _error_of(storage.StorageError, lambda: storage.sha256_stable(target))
 
 
+def test_sha256_stable_detects_edit_in_second_pass(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """두 번째 해시 패스 중 편집(크기·mtime 복원)도 변경 시각으로 잡는다."""
+    import os as os_module
+
+    from kiwitrim.core import storage
+
+    target = tmp_path / "a.txt"
+    target.write_bytes(b"A" * 10)
+    real_read = os_module.read
+    calls = {"n": 0}
+
+    def fake_read(fd: int, size: int) -> bytes:
+        chunk = real_read(fd, size)
+        calls["n"] += 1
+        if calls["n"] == 3:  # 두 번째 패스 첫 청크 뒤
+            info = target.stat()
+            with target.open("r+b") as handle:
+                handle.seek(0)
+                handle.write(b"B")
+                handle.flush()
+            os_module.utime(target, ns=(info.st_atime_ns, info.st_mtime_ns))
+        return chunk
+
+    monkeypatch.setattr(os_module, "read", fake_read)
+
+    _error_of(storage.StorageError, lambda: storage.sha256_stable(target))
+
+
 def test_sha256_stable_returns_digest_for_stable_file(tmp_path: Path) -> None:
     import hashlib
 
