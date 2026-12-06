@@ -100,8 +100,10 @@
 | I16 | 시리즈 범위는 **폴더 단위**이며 하위 포함 여부를 옵션으로 받는다 | 하위 폴더로 나뉜 시리즈는 근거가 얇아진다 | `corpus_for(folder, recursive=...)`, 캐시 키 `(folder, recursive)` |
 | I17 | 저장 경로는 **실행 전에** 정규화해 충돌을 검사한다 | 서로 다른 입력이 같은 경로를 쓰면 한 파일이 조용히 사라진다 | `cleaner.plan_destinations`, `existing_destinations`, UI 확인 대화상자 |
 | I18 | **손실 디코드**된 텍스트로 원본을 덮어쓰지 않는다 | U+FFFD 치환본을 저장하면 원본 복구가 불가능하다 | `process_file`의 `decode_lossy and in_place` 거부, `save_payload(lossy=...)` |
-| I19 | 용어집 변경은 **텍스트 저장 성공 후**에만 반영한다 | 미리보기·실패한 저장이 학습 결과를 바꾸면 사용자가 신뢰할 수 없다 | `GlossaryStaging`, `_write_and_commit` |
+| I19 | 용어집 변경은 **텍스트 저장 성공 후**에만 반영한다 | 미리보기·실패한 저장이 학습 결과를 바꾸면 사용자가 신뢰할 수 없다 | `GlossaryStaging`, `_write_and_commit`, `commit_staged` |
 | I20 | 용어집 RMW는 **고유 임시 파일 + 파일 잠금** | 두 인스턴스가 동시에 갱신하면 한쪽 단어가 사라진다 | `storage.atomic_write_bytes`(mkstemp), `storage.FileLock` |
+| I21 | 쓰기 경계는 **계획과 별개로 한 번 더** 확인한다 | 계획 후에 생긴 파일·미리보기 저장 경로가 사전 검사를 우회한다 | `process_file(allow_existing=)`, `save_payload(confirm_in_place=, source_digest=)`, `_check_suffix` |
+| I22 | 미리보기는 학습 상태를 **확정하지 않는다** | 미리보기가 '수집 완료'를 남기면 나중 저장이 그 단어를 영영 못 남긴다 | `_apply_style_corpus(persist=)`, `JobResult.staged`, `commit_staged` |
 
 ## 5. 스레딩 / 성능
 
