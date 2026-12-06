@@ -1,5 +1,11 @@
 # 변경 기록 — KiwiTrim
 
+## v1.3.1 — 2026-12-06 — slim 빌드 점검 수정·실행 파일명 정리
+
+- **`lexicon.bundled_path()` 수정**: frozen slim 빌드에서 사전 파일이 없더라도 `_MEIPASS/kiwitrim/assets` 디렉터리를 유지해 `NOTICE_urimalsaem.txt` 조회 및 `--selftest`가 정상 통과하도록 수정(회귀 테스트 추가, 테스트 169 → **170개**).
+- **실행 파일명 규칙 정리**: 기본 slim 빌드는 `KiwiTrim.exe`, 오프라인 full 빌드는 `KiwiTrim-full.exe`로 출력되도록 `build.ps1`, UI 안내 문구, 문서를 반영.
+- 패키지 `__version__`을 `1.3.1`로 정렬.
+
 ## v1.3.0 — 2026-12-06 — 첫 실행 다운로드(slim 기본 배포)
 
 배포 방식을 “모든 것을 exe에 넣기”에서 “**작은 exe + 첫 실행에 필요한 것만 내려받기**”로 바꿨다.
