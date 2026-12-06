@@ -8,7 +8,7 @@ Windows 데스크톱 앱입니다. 기존 `LuxuryTrim`을 대체하며, `kiwi_tx
        자가 다가온 것은 새벽녘이
        었다.
 
-정리:  …불리는 곳에 남자가 다가온 것은 새벽녀이었다.
+정리:  …불리는 곳에 남자가 다가온 것은 새벽녘이었다.
 ```
 
 ## 왜 Kiwi인가
@@ -32,7 +32,7 @@ LuxuryTrim의 결과물에 실제로 그런 손상이 남습니다. Kiwi는 문�
    `도구 > Kiwi 엔진 관리…`에서 나중에 받을 수 있습니다.
 
 설치 위치는 **프로그램 폴더 우선**입니다. `Program Files`처럼 쓸 수 없는 곳이면
-`%LOCALAPPDATA%\KiwiTrim`에 자동으로 설치합니다.
+일반어 사전은 `%APPDATA%\KiwiTrim`, Kiwi 엔진은 `%LOCALAPPDATA%\KiwiTrim\kiwi_runtime`에 자동으로 설치합니다.
 
 ## 주요 기능
 
@@ -115,10 +115,10 @@ python run_kiwitrim.py                 # 또는 python -m kiwitrim.main
 
 ```powershell
 python tools/make_assets.py                       # 아이콘/스플래시 생성 (Pillow 필요)
-.\kiwitrim\build.ps1                             # full: 모델 포함 (약 100MB)
-.\kiwitrim\build.ps1 -Variant slim               # slim: 모델 제외 (약 12MB)
-.\kiwitrim\build.ps1 -Mode onedir                # 폴더형: 시작이 더 빠름
-.\kiwitrim\build.ps1 -Variant slim -Clean        # 캐시 삭제 후 새로 빌드
+.\kiwitrim\build.ps1                              # 기본 slim: dist\KiwiTrim.exe (약 12MB, 첫 실행 다운로드)
+.\kiwitrim\build.ps1 -Variant full                # full: dist\KiwiTrim-full.exe (엔진·사전 포함, 약 100MB)
+.\kiwitrim\build.ps1 -Mode onedir                 # 폴더형: 시작이 더 빠름
+.\kiwitrim\build.ps1 -Clean                       # 캐시 삭제 후 새로 빌드
 ```
 
 > **주의 1**: `--collect-all kiwipiepy` 를 쓰면 `kiwipiepy.transformers_addon`이
@@ -161,7 +161,7 @@ python tools/make_assets.py                       # 아이콘/스플래시 생�
 | 줄 잇기 판정 | Kiwi | Kiwi 판정 / 항상 띄우기 / 항상 붙이기 |
 | 시리즈 표기 학습 | 꺼짐 | 같은 폴더 텍스트의 붙여쓰기 관례를 학습해 Kiwi의 잘못된 띄우기를 보정 |
 | 시리즈 범위 | 이 폴더만 | `이 파일만` / `이 폴더만` / `이 폴더 + 하위 폴더` 중 선택 |
-| 일반어 사전 | 포함된 사전 | 설정하지 않으면 앱에 포함된 우리말샘 명사 사전 사용 |
+| 일반어 사전 | 자동 탐색 | slim은 첫 실행 시 GitHub 릴리스에서 내려받고, full·개발 실행은 포함된 사전 사용 |
 | 제목·시 줄 보존 | 켜짐 | 들여쓴 짧은 줄을 건드리지 않음 |
 | 이중 공백 정리 | 켜짐 | 옛 자간 맞추기 흔적 제거 |
 | 마침표 뒤 공백 보정 | 켜짐 | `끝.그리고` → `끝. 그리고` |
@@ -189,11 +189,16 @@ Kiwi 사전에 없는 고유어(무협 용어·인명·지명)는 하드랩 접�
 
 한 시리즈를 한 폴더에 모아 두고 그 폴더 전체를 정리할 때 가장 효과가 큽니다.
 
-#### 일반어 사전 (기본 포함)
+#### 일반어 사전 (우리말샘 명사 목록)
 
-앱에는 우리말샘 명사 목록이 **기본으로 들어 있습니다**(`kiwitrim/assets/urimalsaem_nouns.txt.gz`, 약 44만 개·1.6MB).
-따로 받을 필요 없이 설치 직후부터 일반어/고유어 구분이 동작합니다.
+일반어/고유어 구분에 쓰는 우리말샘 명사 목록(`urimalsaem_nouns.txt.gz`, 약 44만 개·1.6MB)입니다.
 
+- 기본 slim 배포판(`KiwiTrim.exe`)은 첫 실행(또는 `도구 > 일반어 사전 내려받기…`) 시 GitHub 릴리스에서 내려받아
+  프로그램 폴더(쓰기 불가 시 `%APPDATA%\KiwiTrim`)에 설치합니다.
+- 오프라인 full 배포판(`KiwiTrim-full.exe`)과 개발 환경에서는 `kiwitrim/assets/urimalsaem_nouns.txt.gz`가
+  기본으로 포함되어 있어 별도 다운로드 없이 바로 동작합니다.
+- 탐색 우선순위: 사용자 지정(`lexicon_path`) → `%APPDATA%\KiwiTrim\urimalsaem_nouns.txt`(ZIP 변환본) →
+  설치된 사전(프로그램/사용자 폴더) → 포함된 사전.
 - 목록은 **접합 판정의 근거로만** 쓰고, Kiwi 전역 사전은 건드리지 않습니다.
   (전역 주입은 다른 접합점 판정을 흔드는 것을 실측으로 확인했습니다.)
 - 적용 조건은 **“이 책에 한 번 등장 + 사전에 명사로 등재”** 입니다. 코퍼스 2회 근거와 동등하게 봅니다.
@@ -201,9 +206,8 @@ Kiwi 사전에 없는 고유어(무협 용어·인명·지명)는 하드랩 접�
   용어집에서 자동 제외되고, 미등재 고유어(`암흑마교`, `천마신교`)만 용어집에 쌓입니다.
 - 실측(묵향 1권): 보정 100곳, 용어집 1,545개(고유어만).
 - 사전을 바꾸고 싶으면 고급 탭에서 `전체 내려받기` ZIP을 고르고 **[ZIP에서 만들기]** 를 누르면
-  `%APPDATA%\KiwiTrim\urimalsaem_nouns.txt`로 새로 만듭니다(이 파일이 포함된 사전보다 우선).
+  `%APPDATA%\KiwiTrim\urimalsaem_nouns.txt`로 새로 만듭니다.
 - 출처: 국립국어원 우리말샘(CC BY-SA 2.0 KR). 자세한 내용은 `kiwitrim/assets/NOTICE_urimalsaem.txt`.
-- 데이터 출처: 국립국어원 우리말샘(CC BY-SA 2.0 KR). 파일은 사용자 PC에서만 생성·사용합니다.
 
 #### 용어집 누적 (`<프로그램 폴더>\glossary\<시리즈>.txt`)
 
@@ -226,7 +230,7 @@ Kiwi 사전에 없는 고유어(무협 용어·인명·지명)는 하드랩 접�
 1. **보정으로 확인된 고유어** — 접합점을 붙일 때마다 해당 시리즈 파일에 기록
 2. **시리즈 고유어** — 책에서 단어-끝으로 3회 이상 등장하고 Kiwi가 여러 명사로 쪼개는 단어
 
-실측: 폴더 범위 → `묵향 1~27 텍본.txt` 1,545개 / 파일 범위 → `묵향 01권.txt` 188개, `묵향 05권.txt` 110개로 **분리 저장**됩니다.
+실측: 폴더 범위 → `묵향 1~27 텍본-<해시8자>.txt` 1,545개 / 파일 범위 → `묵향 01권-<해시8자>.txt` 188개, `묵향 05권-<해시8자>.txt` 110개로 **분리 저장**됩니다.
 
 - 형식은 `단어<TAB>품사` 텍스트입니다. 직접 편집해도 됩니다(`#` 줄은 무시).
 - 초기화하려면 `<프로그램 폴더>\glossary` 폴더를 지우세요(다음 실행에서 다시 쌓입니다).
@@ -244,32 +248,42 @@ KiwiTrim/
 │  │  ├─ segment.py           #   문단 분해 (LAYOUT/PUNCT/AUTO)
 │  │  ├─ glue.py              #   Kiwi 줄 잇기 (실패 시 공백 폴백)
 │  │  ├─ corpus.py            #   시리즈 표기 학습 (같은 폴더 어휘 통계)
+│  │  ├─ download.py          #   진행률·취소·sha256 검증 다운로더
 │  │  ├─ glossary.py          #   시리즈별 용어집 (<프로그램 폴더>\glossary, 파일 잠금)
-│  │  ├─ lexicon.py           #   일반어 사전(우리말샘 명사 목록) 파싱·로드
+│  │  ├─ lexicon.py           #   일반어 사전(우리말샘 명사 목록) 파싱·로드·설치
 │  │  ├─ runtime.py           #   엔진 탐색/설치/ASCII 미러링
 │  │  ├─ cleaner.py           #   파이프라인 + 통계 + 저장 경로
 │  │  ├─ storage.py           #   원자적 쓰기, .bak 회전, 복원
 │  │  └─ settings.py          #   설정 JSON
 │  ├─ ui/
 │  │  ├─ app.py               #   메인 창 + 이벤트 루프
+│  │  ├─ download_dialog.py   #   첫 실행·사전 다운로드 진행률 대화상자
 │  │  ├─ runtime_dialog.py    #   Kiwi 엔진 관리 대화상자
 │  │  ├─ filelist.py          #   파일 목록 (Treeview, DnD 수신)
 │  │  ├─ options.py           #   옵션 패널 (기본/고급)
 │  │  ├─ preview.py           #   좌우 비교 미리보기
 │  │  ├─ info.py              #   정보/백업 복원 대화상자
 │  │  └─ worker.py            #   백그라운드 워커 + 큐
-│  ├─ assets/                 # 아이콘, 스플래시
+│  ├─ assets/                 # 아이콘, 스플래시, 우리말샘 사전·메타·고지문
 │  ├─ build.ps1               # PyInstaller 빌드
 │  └─ requirements.txt
 ├─ tests/
 │  ├─ conftest.py             # pytest 경로 설정
-│  ├─ test_core.py            # 16개: 인코딩·분해·접합·저장·골든
-│  └─ test_runtime.py         # 18개: 엔진 탐색·검증·미러링·설치 계획
+│  ├─ test_core.py            # 73개: 인코딩·분해·접합·저장·무결성·골든
+│  ├─ test_runtime.py         # 18개: 엔진 탐색·검증·미러링·설치 계획
+│  ├─ test_corpus.py          # 17개: 표기 학습·고유어 수집
+│  ├─ test_glossary.py        # 26개: 시리즈별 용어집·잠금·격리
+│  ├─ test_lexicon.py         # 19개: 일반어 사전 파싱·로드·분류
+│  ├─ test_settings.py        #  7개: 설정 저장·이관·복구
+│  ├─ test_download.py        #  4개: 다운로더 체크섬·취소·원자적 교체
+│  └─ test_first_run.py       #  6개: 첫 실행 사전·엔진 자동 설치
 ├─ tools/
 │  ├─ make_assets.py          # 아이콘/스플래시 생성 (Pillow)
+│  ├─ make_lexicon_asset.py   # 우리말샘 ZIP → 명사 사전 자산 생성
 │  └─ capture_screens.py      # 문서용 스크린샷·GIF 생성
 ├─ docs/
 │  ├─ ARCHITECTURE.md         # 구조·데이터 흐름·지켜야 할 불변식
+│  ├─ DECISIONS.md            # 설계 결정 기록(문제→선택지→결정→근거)
 │  ├─ DEVELOPMENT.md          # 개발 절차·옵션 추가 레시피·체크리스트
 │  ├─ BACKLOG.md              # 다음 개선 작업 목록 (P1~P3, 공수 추정)
 │  └─ images/                 # 스크린샷·GIF (01-main, 02-preview, 03-preview-scroll, 04-runtime)
@@ -282,12 +296,15 @@ KiwiTrim/
 ## 테스트
 
 ```powershell
-python tests/test_core.py       # 로직 16개 (골든 테스트 포함)
-python tests/test_runtime.py    # 엔진 18개 (탐색·설치·미러링)
-python tests/test_corpus.py     # 표기 학습 12개 (Kiwi 없이 대역으로 검증)
-python tests/test_glossary.py   # 용어집 8개
-python tests/test_lexicon.py    # 일반어 사전 7개
-python -m pytest tests          # 위 다섯을 한 번에 (61개)
+python -m pytest tests/test_core.py       # 로직·저장 무결성·골든 (73개)
+python -m pytest tests/test_runtime.py    # 엔진 탐색·검증·설치·미러링 (18개)
+python -m pytest tests/test_corpus.py     # 표기 학습·고유어 수집 (17개)
+python -m pytest tests/test_glossary.py   # 용어집 격리·잠금·병합 (26개)
+python -m pytest tests/test_lexicon.py    # 일반어 사전 파싱·로드·분류 (19개)
+python -m pytest tests/test_settings.py   # 설정 저장·이관·복구 (7개)
+python -m pytest tests/test_download.py   # 다운로더 체크섬·취소 (4개)
+python -m pytest tests/test_first_run.py  # 첫 실행 사전·엔진 설치 (6개)
+python -m pytest tests                    # 전체 한 번에 (170개)
 ```
 
 가장 중요한 검증은 **골든 테스트**입니다. 서식 기반 모드 + 동일 옵션으로 처리한 결과가
@@ -329,7 +346,7 @@ dist\KiwiTrim.exe --selftest --sample 소설.txt  # 빌드 결과물
 |---|---|---|
 | 이 README | 사용자 | 설치·사용법·옵션·문제 해결 |
 | [`docs/DECISIONS.md`](docs/DECISIONS.md) | 모두 | **왜 이렇게 만들었는지**(문제→선택지→결정→실측), 채택하지 않은 안, 남은 한계 |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 코드를 고치는 사람 | 모듈 책임, 데이터 흐름, **지켜야 할 불변식 16개** |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 코드를 고치는 사람 | 모듈 책임, 데이터 흐름, **지켜야 할 불변식 26개** |
 | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | 코드를 고치는 사람 | 개발 루프, **옵션 추가 레시피**, 빌드·배포 체크리스트, 지뢰 목록 |
 | [`docs/BACKLOG.md`](docs/BACKLOG.md) | 다음 작업자 | 우선순위별 개선 후보(P1~P3)와 접근 방법 |
 | [`CHANGELOG.md`](CHANGELOG.md) | 모두 | 버전별 변경·수정·검증 결과 |
@@ -350,7 +367,9 @@ dist\KiwiTrim.exe --selftest --sample 소설.txt  # 빌드 결과물
 | `out_encoding`, `out_newline` | `same` | 출력 인코딩 / 개행 |
 | `output_mode`, `out_dir`, `suffix` | `same_dir`, ``, `-cleaned` | 저장 위치·접미사 |
 | `backup` | `true` | 덮어쓸 때 `.bak` 생성 |
+| `include_subdirs` | `true` | 폴더 추가·드롭 시 하위 폴더 포함 |
 | `runtime_source`, `runtime_path` | `auto`, `` | 엔진 사용 방식·직접 지정 경로 |
 | `kiwi_version` | `0.23.1` | 엔진 설치 시 버전(빈 값이면 최신) |
 | `highlight_junctions` | `true` | 미리보기 접합점 강조 |
 | `window_geometry`, `last_dir` | `` | 창 크기·마지막 폴더 |
+| `first_run_done` | `false` | 첫 실행 다운로드 안내 완료 여부 |

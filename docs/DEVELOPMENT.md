@@ -11,40 +11,22 @@ pip install -r kiwitrim\requirements.txt # kiwipiepy, tkinterdnd2, pyinstaller, 
 python -m kiwitrim.selftest              # 환경 점검 (kiwi_ready=true 확인)
 ```
 
-## 2-1. 릴리스 절차(배포)
-
-```powershell
-# 1) 사전 자산을 새로 만들었다면 kiwitrim/core/lexicon.py 의 DEFAULT_ASSET_SHA256 도 갱신
-# 2) 저장소 공개(최초 1회)
-gh repo create kalkin7/KiwiTrim --public --source . --remote origin --push
-# 3) 릴리스 자산 업로드(고정 URL: /releases/latest/download/<파일명>)
-gh release create v1.3.0 --title "v1.3.0 — 첫 실행 다운로드" --notes-file <노트> `
-  kiwitrim\assets\urimalsaem_nouns.txt.gz kiwitrim\assets\urimalsaem_nouns.json
-# 4) slim onefile 빌드(기본) + 자체 점검
-pwsh -File kiwitrim\build.ps1
-dist\KiwiTrim.exe --selftest
-```
-
-- 사전을 갱신할 때는 **자산 파일·`DEFAULT_ASSET_SHA256`·`urimalsaem_nouns.json`** 을 함께 갱신한다.
-- 오프라인 배포용 full 빌드는 `-Variant full`.
-- 첫 실행 다운로드는 릴리스가 게시된 뒤에만 동작한다(404면 안내문 표시).
-
 ## 2. 3가지 확인 루프
 
 | 목적 | 명령 | 기대 결과 |
 |---|---|---|
-| 로직만 빠르게 | `python tests/test_core.py` | **73/73 통과** |
-| 엔진·설치 로직 | `python tests/test_runtime.py` | **18/18 통과** |
-| 표기 학습(코퍼스) | `python tests/test_corpus.py` | **17/17 통과** |
-| 용어집 누적 | `python tests/test_glossary.py` | **26/26 통과** |
-| 일반어 사전 | `python tests/test_lexicon.py` | **18/18 통과** |
-| 설정·이관 | `python tests/test_settings.py` | **7/7 통과** |
-| 다운로드 | `python tests/test_download.py` | **4/4 통과** |
-| 첫 실행 | `python tests/test_first_run.py` | **6/6 통과** |
-| (전체) `python -m pytest tests` | 8파일 | **169개 통과** |
+| 로직만 빠르게 | `python -m pytest tests/test_core.py` | **73/73 통과** |
+| 엔진·설치 로직 | `python -m pytest tests/test_runtime.py` | **18/18 통과** |
+| 표기 학습(코퍼스) | `python -m pytest tests/test_corpus.py` | **17/17 통과** |
+| 용어집 누적 | `python -m pytest tests/test_glossary.py` | **26/26 통과** |
+| 일반어 사전 | `python -m pytest tests/test_lexicon.py` | **19/19 통과** |
+| 설정·이관 | `python -m pytest tests/test_settings.py` | **7/7 통과** |
+| 다운로드 | `python -m pytest tests/test_download.py` | **4/4 통과** |
+| 첫 실행 | `python -m pytest tests/test_first_run.py` | **6/6 통과** |
+| (전체) `python -m pytest tests` | 8파일 | **170개 통과** |
 | 전체(창 생성 포함) | `python -m kiwitrim.selftest` | `kiwi_ready: true`, `ui_built: true`, `problems: []` |
 
-`pytest`가 있으면 `python -m pytest tests`도 동일하게 동작합니다(`pyproject.toml`에 `pythonpath` 설정됨).
+`pytest`가 `pyproject.toml`의 `pythonpath` 설정을 사용해 경로를 자동으로 맞춥니다.
 
 ### GUI 직접 실행
 
@@ -54,7 +36,7 @@ python run_kiwitrim.py          # 또는 python -m kiwitrim.main
 
 ### 우리말샘 사전 자산 갱신
 
-포함된 일반어 사전은 저장소의 `kiwitrim/assets/urimalsaem_nouns.txt.gz` 입니다. 우리말샘이 갱신되면 다시 만드세요.
+우리말샘 명사 사전은 저장소의 `kiwitrim/assets/urimalsaem_nouns.txt.gz` 입니다. 우리말샘이 갱신되면 다시 만드세요.
 
 ```powershell
 python tools\make_lexicon_asset.py "F:\...\전체 내려받기_우리말샘_xml_YYYYMMDD.zip"
@@ -64,8 +46,9 @@ python tools\make_lexicon_asset.py "F:\...\전체 내려받기_우리말샘_xml_
 
 같은 ZIP이면 **같은 바이트**가 나옵니다(gzip mtime 0, LF, 고정 파일명).
 원본 ZIP을 고정하려면 `--expect-sha256 <64자리>`를 붙이세요(다르면 실패).
+사전 자산을 갱신했다면 `kiwitrim/core/lexicon.py`의 `DEFAULT_ASSET_SHA256`도 `urimalsaem_nouns.json`의 `sha256`으로 함께 갱신하세요.
 
-`build.ps1`이 `--add-data`로 이 파일을 exe에 넣습니다(빠지면 경고).
+`build.ps1`은 `-Variant full`일 때만 사전을 exe에 넣으며(없으면 빌드 실패), 기본 `slim` 빌드에서는 첫 실행 다운로드용으로 제외합니다.
 출처·라이선스 표기는 `kiwitrim/assets/NOTICE_urimalsaem.txt`에 함께 커밋합니다.
 
 ### 화면 캡처(문서용)
@@ -78,6 +61,24 @@ python tools\capture_screens.py --only gif  # 일부만 (main|preview|gif|runtim
 ```
 
 결과는 `docs/images/`에 저장됩니다(01-main.png, 02-preview.png, 03-preview-scroll.gif, 04-runtime.png).
+
+### 릴리스 절차(배포)
+
+```powershell
+# 1) 사전 자산을 새로 만들었다면 kiwitrim/core/lexicon.py 의 DEFAULT_ASSET_SHA256 도 갱신
+# 2) 저장소 공개(최초 1회)
+gh repo create kalkin7/KiwiTrim --public --source . --remote origin --push
+# 3) 릴리스 자산 업로드(고정 URL: /releases/latest/download/<파일명>)
+gh release create v1.3.1 --title "v1.3.1 — slim 빌드 점검 수정·실행 파일명 정리" --notes-file <노트> `
+  kiwitrim\assets\urimalsaem_nouns.txt.gz kiwitrim\assets\urimalsaem_nouns.json
+# 4) slim onefile 빌드(기본) + 자체 점검
+pwsh -File kiwitrim\build.ps1
+dist\KiwiTrim.exe --selftest
+```
+
+- 사전을 갱신할 때는 **자산 파일·`DEFAULT_ASSET_SHA256`·`urimalsaem_nouns.json`** 을 함께 갱신한다.
+- 오프라인 배포용 full 빌드는 `-Variant full`.
+- 첫 실행 다운로드는 릴리스가 게시된 뒤에만 동작한다(404면 안내문 표시).
 
 ## 3. 옵션을 하나 추가하는 절차 (가장 흔한 작업)
 
@@ -105,7 +106,7 @@ python tools\capture_screens.py --only gif  # 일부만 (main|preview|gif|runtim
 
 ## 5. Kiwi 버전을 올리는 절차
 
-1. `core/runtime.py`의 `DEFAULT_VERSION` 수정 (현재 `0.23.1`)
+1. `core/runtime.py`의 `DEFAULT_VERSION`과 `core/settings.py`의 `AppSettings.kiwi_version` 기본값 수정 (현재 `0.23.1`)
 2. 모델 파일 목록이 바뀌지 않았는지 확인: `REQUIRED_MODEL_FILES` (9종)
    - 파일명이 바뀌면 `validate_dir`이 "모델 파일 누락"으로 거부합니다(의도된 안전장치)
 3. `python -m kiwitrim.selftest` → `glue_sample`이 `남자가 다가온 것은`인지 확인
@@ -161,8 +162,8 @@ Start-Process .\dist\KiwiTrim.exe; Start-Sleep 8; Get-Process KiwiTrim* | Select
 - 파일 IO·네트워크는 **반드시** `try/except`로 감싸고 사용자 메시지로 변환
 - `except: pass` 대신 `contextlib.suppress`
 - 주석은 "왜"만 적고 "무엇"은 코드로 드러내기
-- 정적 검사: `pyproject.toml`(pyright `extraPaths`, ruff `src`) 기준
-- 커밋 전 `python tests/test_core.py && python tests/test_runtime.py`
+- 정적 검사: `pyproject.toml`(pyright `executionEnvironments`, ruff `src`) 기준
+- 커밋 전 `python -m pytest tests`
 
 ## 9. 되돌리기 / 복구
 

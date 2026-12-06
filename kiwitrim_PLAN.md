@@ -3,6 +3,9 @@
 작성일: 2026-11-12
 대상 폴더: `C:\Users\kalkin7\Dev\2_Local\KiwiTrim\` (초기 작성 위치: `C:\Apps\Edit&View\텍스트정리\`)
 
+> **참고**: 이 문서는 v1.0~v1.1 시점의 초기 계획서 및 구현 기록입니다.
+> v1.2 이후의 최신 구조·결정·사용법은 [`README.md`](README.md), [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/DECISIONS.md`](docs/DECISIONS.md)를 보세요.
+
 ---
 
 ## 1. 목표

@@ -6,7 +6,7 @@
 설계 원칙
 - 사전을 Kiwi 전역 사전에 **주입하지 않는다.** 주입하면 다른 접합점 판정이 흔들린다(실측).
 - 사전 단어는 "책에 한 번이라도 등장 + 사전에 명사로 등재"일 때만 코퍼스 2회 근거와 동등하게 취급한다.
-- 라이선스: 우리말샘 데이터는 CC BY-SA 2.0 KR. 파일은 사용자가 로컬에서 생성해 쓰는 것을 전제로 한다.
+- 라이선스: 우리말샘 데이터는 CC BY-SA 2.0 KR(`NOTICE_urimalsaem.txt` 참고). slim은 첫 실행에 GitHub 릴리스에서 받아 설치하고, full·개발 실행은 포함된 자산을 쓴다.
 """
 
 from __future__ import annotations
@@ -60,7 +60,7 @@ def bundled_path() -> Path:
     """앱에 **포함된** 기본 명사 사전(gzip) 경로.
 
     개발 실행: `kiwitrim/assets/`, exe 실행: `_MEIPASS/kiwitrim/assets/`
-    (`build.ps1`의 `--add-data "$assets;kiwitrim/assets"` 결과).
+    (`build.ps1 -Variant full`의 `--add-data "$lexicon;kiwitrim/assets"` 결과).
     slim 빌드에는 이 파일이 없고, 대신 첫 실행에 내려받아 `program_asset_path()`에 둔다.
     """
     meipass = getattr(sys, "_MEIPASS", None)

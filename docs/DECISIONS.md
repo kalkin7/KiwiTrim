@@ -78,6 +78,7 @@ docs       이 문서 + README/ARCHITECTURE/DEVELOPMENT/CHANGELOG
 - **선택지**: 사용자 변환 방식 유지 / 포함(번들) / 별도 설치
 - **결정**: `kiwitrim/assets/urimalsaem_nouns.txt.gz`(**442,436개, 1.6MB**)를 포함하고,
   탐색 우선순위는 **사용자 지정 → `%APPDATA%` 변환본 → 포함 사전**으로 둔다.
+  (v1.3.0에서 기본 slim 배포판은 첫 실행 다운로드로 전환되어 탐색 순서가 **사용자 지정 → `%APPDATA%` 변환본 → 설치된 사전(프로그램/사용자 폴더) → 포함 사전**으로 확장됐다 — D9 참고.)
 - **근거**: 26개 XML 1.85GB → 명사 442,436개(53.8초). 빈 설정 폴더에서 exe 실행 시
   `lexicon.source: 포함된 사전`, `words: 442436`, `kiwi_ready: true` 확인.
 - **라이선스**: CC BY-SA 2.0 KR — `kiwitrim/assets/NOTICE_urimalsaem.txt`에 출처 표기.
@@ -133,7 +134,7 @@ docs       이 문서 + README/ARCHITECTURE/DEVELOPMENT/CHANGELOG
 
 - **쓰기 경계 정책은 하나다.** 계획 단계(`plan_destinations`)의 검사만으로는 부족하다
   (미리보기 저장, 검사 후 생성된 파일). 저장 함수(`process_file`/`save_payload`)도
-  확인 없이는 기존 파일을 덮어쓰지 않고, 원본 덮어쓰기에는 `confirm_in_place`가 필요하다.
+  확인 없이는 기존 파일을 덮어쓰지 않고, 원본 덮어쓰기에는 `confirm_in_place`가 필요하다(6차 리뷰에서 경로 키 `approved`로 통합).
 - **접미사는 파일명 일부다.** `/`, `\`, `..`이 들어가면 폴더를 벗어날 수 있으므로 거부하고,
   경로 비교는 `realpath`로 정션·심볼릭 링크를 푼 뒤 한다.
 - **미리보기 바이트와 원본을 묶는다.** 크기·수정시각(stamp) + 내용 해시(sha256)를 함께 확인한다.
@@ -184,6 +185,17 @@ docs       이 문서 + README/ARCHITECTURE/DEVELOPMENT/CHANGELOG
 - **남는 창(window)**: 조건부 교체(compare-and-swap)가 OS에 없으므로, 교체 직전 확인과 실제 rename 사이의
   극히 짧은 구간은 보장하지 못한다. 대신 그 경우에도 사용자가 백업(`.bak`)을 얻게 하고 문서화한다.
 
+### D8-6. 6차~21차 리뷰에서 완성한 신원·내용 검증
+
+- **승인·입력 보호 고정**: 배치·미리보기 모두 대화상자 전에 `destination_key`와 `protected`를 고정하고,
+  `save_payload(approved=...)`와 발행 직전 `verify`로 대조한다(`protected`는 승인보다 우선).
+- **미리보기 격리**: `GlueEngine.fork()`로 Kiwi 인스턴스만 공유하고 코퍼스·용어집·사전·캐시를 분리한다.
+- **신원 고정 읽기·백업**: `file_identity`로 확인한 파일만 동일 핸들로 읽고(`read_bytes_verified`),
+  백업도 읽은 바이트(`source_bytes`)를 `O_EXCL` 원자 발행으로 남긴다.
+- **이중 해시 + 변경 시각 fail-closed**: 덮어쓰기 발행 직전 `sha256_stable`이 같은 핸들 이중 해시, 크기·mtime,
+  파일시스템 변경 시각(Windows `FILE_BASIC_INFO.ChangeTime` / POSIX `st_ctime_ns`) 및 새 핸들 재확인까지 검증한다
+  (지원 안 함과 질의 오류를 구분해 오류 시 저장 거부; 라운드별 상세 경과는 `CHANGELOG.md` 참고).
+
 ### 남은 한계
 
 - 두 인스턴스가 **동시에** 같은 원본을 다른 옵션으로 정리하면 마지막 저장이 이긴다(파일 잠금은 용어집에만 적용).
@@ -208,7 +220,7 @@ docs       이 문서 + README/ARCHITECTURE/DEVELOPMENT/CHANGELOG
   - 엔진: PyPI에서 **버전을 고정**해 받아 exe 옆 `kiwi_runtime`에 설치. PyPI sha256 검증은 기존 구현 그대로.
   - 안내: 첫 실행에 **한 번** 물어보고(사전 1.6MB / 엔진 95MB), 진행률·취소를 제공. 거절은 설정에 기록.
 - **근거**
-  - exe 100MB → 약 10MB. 업데이트는 exe만 교체하면 되고, 사전은 릴리스만 갱신하면 된다.
+  - exe 100MB → 약 12MB. 업데이트는 exe만 교체하면 되고, 사전은 릴리스만 갱신하면 된다.
   - 네이티브 엔진을 번들하지 않고 사용자 PC에서 PyPI로 받게 하면 **재배포 부담**이 줄어든다.
   - 다운로드 실패·오프라인이어도 앱은 동작한다(공백 모드 + 용어집만).
 - **위험과 대응**
