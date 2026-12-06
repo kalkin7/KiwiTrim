@@ -6,6 +6,27 @@
 
 ---
 
+## 저장소 이력 구성
+
+이 저장소는 2026-12-06에 git으로 관리하기 시작했다. 그 이전 코드는 한 덩어리로만 남아 있어
+**오늘 손대지 않은 파일을 기준선 커밋**으로 올리고, 오늘 작업은 의도별로 나누어 올렸다.
+
+```
+chore      기준선(오늘 이전 파일만)
+feat       glossary → corpus → lexicon → glue → pipeline → ui
+           (core 모듈 의존 순서)
+test       테스트 76개
+build      exe 자산 포함
+docs       이 문서 + README/ARCHITECTURE/DEVELOPMENT/CHANGELOG
+```
+
+주의: 기준선 커밋에는 오늘 수정한 파일(cleaner·glue·app 등)이 빠져 있어,
+중간 커밋만으로 앱을 실행할 수는 없다. **마지막 커밋 상태가 검증된 상태**다
+(`python -m pytest tests` 76 passed, `--selftest` 정상, exe 2종 빌드 확인).
+이후 작업은 이 지점부터 일반적인 기능 단위 커밋으로 쌓으면 된다.
+
+---
+
 ## D1. Kiwi의 "띄움" 판정만 한 방향으로 보정한다
 
 - **문제**: 하드랩(강제 줄바꿈) 접합점에서 Kiwi가 단어를 쪼갠다(`일주 천`, `마 공들`).
