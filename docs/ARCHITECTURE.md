@@ -1,0 +1,128 @@
+# 아키텍처 — KiwiTrim
+
+이 문서는 **코드를 이어서 고칠 사람**을 위한 지도입니다.
+설계 의사결정의 배경은 [`kiwitrim_PLAN.md`](../kiwitrim_PLAN.md), 작업 절차는
+[`DEVELOPMENT.md`](DEVELOPMENT.md), 다음 할 일은 [`BACKLOG.md`](BACKLOG.md)를 보세요.
+
+## 1. 큰 그림
+
+```text
+┌─────────────────────────── UI (tkinter, 메인 스레드) ────────────────────────────┐
+│  app.KiwiTrimApp                                                                │
+│   ├─ filelist.FileList      파일 목록 / DnD 수신 / 상태 셀                     │
+│   ├─ options.OptionsPanel   규칙·저장·엔진 옵션 (tk 변수 보관)                  │
+│   ├─ preview.PreviewWindow  원본 ↔ 정리본 좌우 비교 (+ 접합점 강조)             │
+│   ├─ runtime_dialog.RuntimeDialog  엔진 탐색/설치/변경                          │
+│   └─ info.InfoDialog, BackupDialog                                               │
+│            │ WorkerEvent(queue) ↑            ↓ CleanWorker(스레드 1개)          │
+└────────────┼─────────────────────────────────┼──────────────────────────────────┘
+             │                                 │
+┌────────────┴───────────── core (tkinter 금지) ┴──────────────────────────────────┐
+│ cleaner.process_file ──► encoding.decode_bytes ──► segment.segment               │
+│      │                        │                        │                        │
+│      │                        │                        ▼                        │
+│      │                        │                 glue.GlueEngine.glue            │
+│      │                        │                        │                        │
+│      ├── storage.write_bytes_atomic ◄── encoding.encode_text ◄── 후처리          │
+│      └── settings.AppSettings                                                    │
+│                                                                                  │
+│ runtime: 엔진 후보 탐색 / PyPI 설치 / ASCII 미러 / sys.path·DLL 연결             │
+└──────────────────────────────────────────────────────────────────────────────────┘
+```
+
+**의존 방향은 항상 `ui → core`** 입니다. `core`는 tkinter를 import하지 않으므로
+단위 테스트가 가능하고 CLI로도 재사용할 수 있습니다(`tests/test_core.py`가 `core`만 직접 호출).
+
+## 2. 모듈 책임
+
+| 모듈 | 책임 | 주요 공개 API |
+|---|---|---|
+| `core/encoding.py` | 인코딩·개행 감지/변환, 용량 표기 | `decode_bytes`, `encode_text`, `resolve_encoding`, `resolve_newline`, `format_bytes`, `DecodedText` |
+| `core/segment.py` | 줄 → 문단 분해 (LAYOUT/PUNCT/AUTO) | `segment`, `detect_mode`, `can_join`, `SegmentOptions`, `Segmentation`, `Para` |
+| `core/glue.py` | Kiwi 접합 판정, 실패 시 폴백, LRU 캐시 | `GlueEngine`(`warmup`, `glue`, `configure_model`, `reset`, `set_corpus`), `GlueMode` |
+| `core/corpus.py` | 시리즈 표기 학습(같은 폴더 어휘 통계)으로 접합 판정 보정 | `CorpusIndex`(`adjust`, `count`), `corpus_for`, `index_texts`, `sibling_texts`, `token_spans` |
+| `core/glossary.py` | 시리즈별 고유어 용어집(`<프로그램 폴더>\glossary\<시리즈>.txt`) | `series_path`, `series_dir`, `sanitize_key`, `merge_glossary`, `prune_glossary`, `read_glossary`, `legacy_path`, `migrate_legacy` |
+| `core/lexicon.py` | 우리말샘 내려받기 ZIP → 명사 목록, **앱에 포함된 사전** 로드, 일반어/고유어 분류 근거 | `load_available`, `bundled_path`, `build_from_zip`, `extract_nouns`, `parse_entry` |
+| `core/cleaner.py` | 파이프라인·통계·저장 경로 | `clean_text`, `process_file`, `resolve_out_path`, `save_payload`, `CleanOptions`, `CleanResult`, `JobResult` |
+| `core/storage.py` | 원자적 쓰기, `.bak` 회전, 복원 | `write_bytes_atomic`, `make_backup`, `list_backups`, `restore_backup` |
+| `core/settings.py` | `%APPDATA%\KiwiTrim\settings.json` | `AppSettings`(`load`/`save`/`to_clean_options`) |
+| `core/runtime.py` | 엔진 확보(탐색·설치)·검증·ASCII 미러 | `resolve`, `diagnose`, `activate`, `install`, `plan_install`, `prepare_model_dir`, `validate_dir` |
+| `ui/worker.py` | 백그라운드 처리 + 진행률/취소 | `CleanWorker`, `WorkerEvent` |
+| `ui/app.py` | 창 구성, 이벤트 루프, 설정 저장 | `KiwiTrimApp` |
+| `selftest.py` | 창 없이 엔진·UI·샘플 처리 검증 | `run` (`--selftest`) |
+
+## 3. 데이터 흐름 (정리 1회)
+
+```text
+바이트 ──decode_bytes──► 문자열
+      ──splitlines────► 줄 목록
+      ──segment───────► 문단 목록 (Para: lines + src_lines + kind)
+      for each Para:
+          줄마다 trim·이중공백 정리            (_prepare_line)
+          GlueEngine.glue(parts) → 본문 + 접합 플래그
+          [learn_style] corpus.adjust(parts, 플래그) → 띄움 판정 재검사
+          [learn_style] glossary.merge_glossary(확인된 단어) → 다음 실행부터 근거 적용
+          [learn_style] corpus.harvest_terms(코퍼스, Kiwi) → 시리즈 고유어를 용어집에 등재
+          [learn_style+lexicon] corpus.evidence(단어) → 책 1회 + 사전·용어집 등재면 2회 근거로 승격
+          마침표 뒤 공백 보정 → 접합점 열 계산   (_post_process, _junction_columns)
+      문단 사이에 빈 줄(paragraph_blank) 삽입
+      ──encode_text────► 바이트 (인코딩·개행 적용)
+      ──write_bytes_atomic──► 파일 (임시파일 → os.replace)
+```
+
+**후처리 순서는 골든 테스트의 계약입니다.** 순서를 바꾸면
+`tests/test_core.py::test_golden_matches_legacy_script`가 깨집니다(의도된 경고).
+
+`JobResult.highlights`는 `{출력 줄 인덱스: [접합 열, ...]}` 형태로, 미리보기에서
+`text.tag_add("junction", f"{line}.{col-1}", f"{line}.{col+1}")`로 강조합니다.
+
+## 4. 지켜야 하는 불변식
+
+코드를 고칠 때 아래를 깨면 사용자 환경에서 조용히 실패합니다. 각 항목은 실측으로 확인된 것입니다.
+
+| # | 불변식 | 이유 / 증상 | 방어 수단 |
+|---|---|---|---|
+| I1 | `Kiwi()` 호출 **전에** 모델 파일 검사를 한다 | 모델이 없거나 불완전하면 예외가 아니라 **프로세스 크래시**(0xC0000374) | `glue.warmup`의 `REQUIRED_MODEL_FILES` 검사, `test_missing_model_falls_back_without_crashing` |
+| I2 | `Kiwi(model_path=...)`로 **경로를 명시**한다 | 기본 탐색은 배포 형태에 따라 실패(`Cannot open extract.mdl`) | `GlueEngine._resolve_model_path` |
+| I3 | 모델 경로는 **ASCII**여야 한다 | C++ 로더가 ANSI로 열어 한글 경로에서 실패 | `runtime.prepare_model_dir`의 ASCII 미러, `test_prepare_model_dir_mirrors_non_ascii_path` |
+| I4 | 정리 결과는 기존 CLI 출력과 **바이트 동일** | 품질/동작이 조용히 변하는 것을 방지 | 골든 테스트 |
+| I5 | `core`는 tkinter를 import하지 않는다 | 테스트 가능성·재사용성 | `tests/test_core.py`가 UI 없이 실행됨 |
+| I6 | tkinter 위젯은 **메인 스레드에서만** 만진다 | 크래시/멈춤 | 워커는 `queue`에 `WorkerEvent`만 넣음 |
+| I7 | 원본 보존이 기본, 쓰기는 원자적 | 데이터 손실 방지 | `storage.write_bytes_atomic`, 기본 출력 `-cleaned.txt` |
+| I8 | `--collect-all kiwipiepy` 금지 | torch/onnxruntime까지 딸려와 **3.6GB / 53초** | `build.ps1`의 `--exclude-module` 목록 |
+| I9 | 빌드에 `python3.dll` 포함 | abi3 확장 로드 실패(`DLL load failed`) | `build.ps1`의 `--add-binary` |
+| I10 | 목록 행 키는 `FileList.key_for(path)` | 경로 표기 차이로 상태 갱신이 누락되는 것 방지 | `app.results` 키 규칙 |
+| I11 | 코퍼스 보정은 Kiwi의 **붙임** 판정을 되돌리지 않는다 | 양방향으로 뒤집으면 오탐이 급증한다(정밀도 60% 수준) | `CorpusIndex.adjust`가 `flag=True`인 접합점만 검사 |
+| I12 | 용어집·일반어 사전은 **판정 근거로만** 쓰고 Kiwi 사전에 주입하지 않는다 | 주입하면 역방향 판정이 흔들린다(실측: 9.7만 단어 → 71건 변화·다수 오탐, 붙임→띄움 9건) | `GlueEngine.set_glossary`/`set_lexicon` → `CorpusIndex.evidence` |
+| I13 | 코퍼스 인덱스는 **접두 + 단어-끝** 카운트를 함께 유지한다 | 정확 일치만 세면 조사 결합형 고유어를 놓친다(실측: `암흑마교` 원문 26회 → 정확 일치 0회) | `index_texts`의 `words`/`exact`/`final` |
+| I14 | **일반어는 사전, 고유어는 용어집** | `협정서` 같은 일반어를 고유어 용어집에 쌓으면 분류가 무너진다 | `harvest_terms(general_words=...)`, `_record_glossary` 필터, `glossary.prune_glossary` |
+| I15 | 용어집은 **프로그램 폴더 + 시리즈별 파일** | 한 파일에 모으면 서로 다른 소설의 고유어가 섞여 분류가 무너진다. 공용 계층은 두지 않는다(일반어는 사전 담당) | `glossary.series_path`, `program_dir`, `legacy_path`(읽기 전용) |
+| I16 | 시리즈 범위는 **폴더 단위**이며 하위 포함 여부를 옵션으로 받는다 | 하위 폴더로 나뉜 시리즈는 근거가 얇아진다 | `corpus_for(folder, recursive=...)`, 캐시 키 `(folder, recursive)` |
+
+## 5. 스레딩 / 성능
+
+- 워커 스레드는 **1개**, tkinter는 메인 스레드 전용. 통신은 `queue.Queue[WorkerEvent]`.
+- `Kiwi()`는 워커 시작 시 1회 생성(약 0.65초). `GlueEngine`이 재사용하며 `reset()`으로 폐기.
+- 처리 속도는 약 **26KB/s**(53KB → 1.4초). 진행률은 문단 25개마다 콜백.
+- 문단 단위 LRU 캐시(4096) → 미리보기 후 실행 시 같은 문단은 재계산하지 않음.
+- 취소는 `threading.Event`로 문단 루프에서 확인(현재 파일을 마치고 중단).
+
+## 6. 저장 레이아웃
+
+| 경로 | 내용 |
+|---|---|
+| `%APPDATA%\KiwiTrim\settings.json` | 모든 옵션 + 창 크기 + 엔진 설정 |
+| `<원본 폴더>\<이름>-cleaned.txt` | 기본 출력 |
+| `<파일>.bak`, `.bak.1` … | 덮어쓰기 모드의 백업(최대 99개 회전) |
+| `<파일>.before-restore` | 백업 복원 직전 상태 |
+| `%LOCALAPPDATA%\KiwiTrim\kiwi_runtime\` | 사용자 폴더 엔진 설치 |
+| `<exe 폴더>\kiwi_runtime\` | 휴대용 엔진 설치 |
+| `C:\Users\Public\KiwiTrim\model\` | 한글 경로 우회용 모델 미러(자동 생성) |
+
+## 7. 빌드 산출물 관계
+
+```text
+run_kiwitrim.py ─(PyInstaller)─► dist\KiwiTrim.exe       (full, 98.7MB, 번들 엔진)
+                              └► dist\KiwiTrim-slim.exe  (slim, 11.8MB, 외부 엔진)
+model_source(둘 다 동일): kiwitrim/core, ui, assets + python3.dll
+```
