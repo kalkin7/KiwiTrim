@@ -1,0 +1,32 @@
+# 빌드 산출물
+dist/
+build/
+build_tmp/
+*.spec
+
+# 파이썬 캐시
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# 자체 점검 결과
+kiwitrim_selftest.json
+
+# 사용자 산출물 (테스트용)
+*-cleaned.txt
+*.bak
+*.bak.*
+*.before-restore
+*.kiwitrim-tmp
+
+# 런타임 데이터 (프로그램 폴더에 쌓이는 용어집)
+glossary.txt
+glossary/
+urimalsaem_nouns.txt
+
+# 편집기/OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

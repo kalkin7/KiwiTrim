@@ -1,0 +1,7 @@
+# 실행에 필요한 패키지 (설치: pip install -r kiwitrim/requirements.txt)
+kiwipiepy>=0.22,<1.0
+tkinterdnd2>=0.4
+
+# 빌드할 때만 필요
+pyinstaller>=6.0
+Pillow>=10.0

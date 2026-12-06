@@ -1,0 +1,17 @@
+[tool.pyright]
+include = ["kiwitrim", "tests"]
+pythonVersion = "3.13"
+
+[[tool.pyright.executionEnvironments]]
+root = "."
+
+[tool.ruff]
+line-length = 100
+src = ["kiwitrim", "tests"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["kiwitrim", "core", "ui"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
