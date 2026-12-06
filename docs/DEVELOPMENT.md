@@ -11,6 +11,24 @@ pip install -r kiwitrim\requirements.txt # kiwipiepy, tkinterdnd2, pyinstaller, 
 python -m kiwitrim.selftest              # 환경 점검 (kiwi_ready=true 확인)
 ```
 
+## 2-1. 릴리스 절차(배포)
+
+```powershell
+# 1) 사전 자산을 새로 만들었다면 kiwitrim/core/lexicon.py 의 DEFAULT_ASSET_SHA256 도 갱신
+# 2) 저장소 공개(최초 1회)
+gh repo create kalkin7/KiwiTrim --public --source . --remote origin --push
+# 3) 릴리스 자산 업로드(고정 URL: /releases/latest/download/<파일명>)
+gh release create v1.3.0 --title "v1.3.0 — 첫 실행 다운로드" --notes-file <노트> `
+  kiwitrim\assets\urimalsaem_nouns.txt.gz kiwitrim\assets\urimalsaem_nouns.json
+# 4) slim onefile 빌드(기본) + 자체 점검
+pwsh -File kiwitrim\build.ps1
+dist\KiwiTrim-slim.exe --selftest
+```
+
+- 사전을 갱신할 때는 **자산 파일·`DEFAULT_ASSET_SHA256`·`urimalsaem_nouns.json`** 을 함께 갱신한다.
+- 오프라인 배포용 full 빌드는 `-Variant full`.
+- 첫 실행 다운로드는 릴리스가 게시된 뒤에만 동작한다(404면 안내문 표시).
+
 ## 2. 3가지 확인 루프
 
 | 목적 | 명령 | 기대 결과 |
@@ -21,7 +39,9 @@ python -m kiwitrim.selftest              # 환경 점검 (kiwi_ready=true 확인
 | 용어집 누적 | `python tests/test_glossary.py` | **26/26 통과** |
 | 일반어 사전 | `python tests/test_lexicon.py` | **18/18 통과** |
 | 설정·이관 | `python tests/test_settings.py` | **7/7 통과** |
-| (전체) `python -m pytest tests` | 6파일 | **159개 통과** |
+| 다운로드 | `python tests/test_download.py` | **4/4 통과** |
+| 첫 실행 | `python tests/test_first_run.py` | **6/6 통과** |
+| (전체) `python -m pytest tests` | 8파일 | **169개 통과** |
 | 전체(창 생성 포함) | `python -m kiwitrim.selftest` | `kiwi_ready: true`, `ui_built: true`, `problems: []` |
 
 `pytest`가 있으면 `python -m pytest tests`도 동일하게 동작합니다(`pyproject.toml`에 `pythonpath` 설정됨).
