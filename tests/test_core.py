@@ -893,18 +893,52 @@ def test_sha256_stable_detects_edit_in_second_pass(
 def test_sha256_stable_fails_closed_when_change_time_unavailable(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """변경 시각을 한 번 얻었는데 뒤에 못 얻으면 '지원 안 함'이 아니라 실패다."""
+    """변경 시각 응답이 일관되지 않으면(일부만 지원) 실패로 처리한다."""
     from kiwitrim.core import storage
 
     target = tmp_path / "a.txt"
     target.write_bytes(b"A" * 10)
     calls = {"n": 0}
 
-    def flaky(_handle: int) -> int | None:
+    def flaky(_handle: int) -> object:
         calls["n"] += 1
-        return 123 if calls["n"] == 1 else None
+        return 123 if calls["n"] == 1 else storage.CHANGE_TIME_UNSUPPORTED
 
     monkeypatch.setattr(storage, "_change_time", flaky)
+
+    _error_of(storage.StorageError, lambda: storage.sha256_stable(target))
+
+
+def test_sha256_stable_allows_unsupported_filesystem(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """변경 시각을 전혀 못 주는 파일시스템은 다른 확인에 맡긴다(문서화된 예외)."""
+    import hashlib
+
+    from kiwitrim.core import storage
+
+    target = tmp_path / "a.txt"
+    target.write_bytes(b"A" * 10)
+    monkeypatch.setattr(
+        storage, "_change_time", lambda _handle: storage.CHANGE_TIME_UNSUPPORTED
+    )
+
+    assert storage.sha256_stable(target) == hashlib.sha256(target.read_bytes()).hexdigest()
+
+
+def test_sha256_stable_propagates_change_time_error(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """변경 시각 질의가 오류를 내면 그대로 실패한다."""
+    from kiwitrim.core import storage
+
+    target = tmp_path / "a.txt"
+    target.write_bytes(b"A" * 10)
+
+    def boom(_handle: int) -> object:
+        raise storage.StorageError("변경 시각 질의 실패")
+
+    monkeypatch.setattr(storage, "_change_time", boom)
 
     _error_of(storage.StorageError, lambda: storage.sha256_stable(target))
 

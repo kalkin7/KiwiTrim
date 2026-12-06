@@ -136,17 +136,22 @@ def _hash_stream(handle: int) -> str:
     return digest.hexdigest()
 
 
-def _change_time(handle: int) -> int | None:
-    """파일이 마지막으로 **변경된 시각**(내용만 바꾸고 mtime을 되뒤려도 증가).
+CHANGE_TIME_UNSUPPORTED = object()
+"""파일 시스템이 변경 시각을 제공하지 않는다는 표시(오류와 구분한다)."""
+
+
+def _change_time(handle: int) -> int | object:
+    """파일이 마지막으로 **변경된 시각**. 지원하지 않으면 `CHANGE_TIME_UNSUPPORTED`.
 
     POSIX는 `st_ctime_ns`, Windows는 `FILE_BASIC_INFO.ChangeTime`을 쓴다
-    (`st_ctime`은 Windows에서 생성 시각이라 쓸 수 없다). 몰라보면 None.
+    (`st_ctime`은 Windows에서 생성 시각이라 쓸 수 없다).
+    질의 자체가 실패하면 `StorageError`(fail-closed) — 지원 안 함과 구분한다.
     """
     if os.name != "nt":
         try:
             return int(os.fstat(handle).st_ctime_ns)
         except (AttributeError, OSError):
-            return None
+            return CHANGE_TIME_UNSUPPORTED
     try:  # pragma: no cover - 플랫폼 분기
         import ctypes
         import msvcrt
@@ -165,9 +170,20 @@ def _change_time(handle: int) -> int | None:
         ok = ctypes.windll.kernel32.GetFileInformationByHandleEx(  # type: ignore[attr-defined]
             ctypes.c_void_p(raw), 0, ctypes.byref(info), ctypes.sizeof(info)
         )
-        return int(info.ChangeTime) if ok else None
-    except Exception:  # noqa: BLE001 - 변경 시각을 못 얻으면 다른 확인에 맡긴다
-        return None
+        if ok:
+            return int(info.ChangeTime)
+        code = int(ctypes.get_last_error())
+        if code in (50, 87):  # ERROR_NOT_SUPPORTED, ERROR_INVALID_PARAMETER
+            return CHANGE_TIME_UNSUPPORTED
+        raise StorageError(
+            f"파일 변경 시각을 확인하지 못했습니다(오류 {code}). 저장하지 않았습니다."
+        )
+    except StorageError:
+        raise
+    except Exception as exc:  # API 자체를 쓸 수 없으면 지원 안 함으로 본다
+        if os.name == "nt" and not hasattr(ctypes, "windll"):
+            return CHANGE_TIME_UNSUPPORTED
+        raise StorageError(f"파일 변경 시각 확인 실패: {exc}") from exc
 
 
 def sha256_stable(path: Path, identity: tuple[int, int] | None = None) -> str:
@@ -196,20 +212,6 @@ def sha256_stable(path: Path, identity: tuple[int, int] | None = None) -> str:
             )
         after = os.fstat(handle)
         change_after = _change_time(handle)
-        if change_before is not None and change_after is None:
-            # 한 번은 얻었는데 뒤에 못 얻으면 '지원 안 함'이 아니라 확인 실패다.
-            raise StorageError(
-                "저장 대상의 변경 시각을 다시 확인하지 못했습니다. 저장하지 않았습니다."
-            )
-        if (
-            change_before is not None
-            and change_after is not None
-            and change_after != change_before
-        ):
-            # 크기·mtime을 되돌려도 파일 시스템의 변경 시각은 움직인다.
-            raise StorageError(
-                "저장 대상 내용이 확인 중에 바뀌었습니다. 저장하지 않았습니다."
-            )
         if (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
             raise StorageError(
                 "저장 대상이 확인 중에 바뀌었습니다. 저장하지 않았습니다."
@@ -231,11 +233,15 @@ def sha256_stable(path: Path, identity: tuple[int, int] | None = None) -> str:
             raise StorageError(
                 "저장 대상이 확인 중에 바뀌었습니다. 저장하지 않았습니다."
             )
-        if (
-            change_after is not None
-            and final_change is not None
-            and final_change != change_after
-        ):
+        tokens = (change_before, change_after, final_change)
+        unsupported = [token is CHANGE_TIME_UNSUPPORTED for token in tokens]
+        if any(unsupported) and not all(unsupported):
+            # 일관되지 않은 응답은 '지원 안 함'이 아니라 확인 실패다.
+            raise StorageError(
+                "변경 시각 확인이 일관되지 않았습니다. 저장하지 않았습니다."
+            )
+        if not any(unsupported) and len(set(tokens)) != 1:
+            # 크기·mtime을 되돌려도 파일 시스템의 변경 시각은 움직인다.
             raise StorageError(
                 "저장 대상 내용이 확인 중에 바뀌었습니다. 저장하지 않았습니다."
             )
